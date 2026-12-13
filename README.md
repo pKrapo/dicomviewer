@@ -11,6 +11,9 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
   una cartella sulla finestra. La lettura è ricorsiva e riconosce anche i file
   senza estensione tipici dei CD (`DICOM/ST000001/SE000001/IM00001`).
 - Immagini compresse (JPEG lossless, JPEG-LS, JPEG 2000, RLE) e multi-frame (Enhanced CT/MR).
+- **Rimozione dall'elenco**: clic destro su una serie o uno studio → *Rimuovi…*, oppure
+  tasto Canc/Backspace (più elementi con Cmd/Ctrl o Maiusc + clic). I file su disco/CD non
+  vengono cancellati; le finestre e le schede MPR che li mostravano vengono chiuse.
 - **Più finestre affiancate**: layout 1×1, 1×2, 2×1, 2×2, 1×3, 2×3, 3×3, 1×4.
   Trascinare una serie dall'elenco a sinistra in una finestra, oppure doppio clic
   sulla serie per caricarla nella finestra attiva. Doppio clic su una finestra per
@@ -49,6 +52,9 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
   Mentre la finestra *Crea serie* è aperta, le viste MPR mostrano l'**anteprima del volume**:
   una linea per ogni immagine prevista e il riquadro dell'area, aggiornati dal vivo se si
   cambiano i parametri o si sposta/ruota il mirino.
+  Distanza, spessore e dimensione pixel non possono scendere sotto la risoluzione del
+  volume: scrivendo 0 il campo passa al valore minimo (spessore minimo = piano sottile).
+  Invio conferma il valore del campo; la serie si crea solo con il pulsante *Crea serie*.
   La serie viene salvata come **DICOM** (stesso paziente e studio, con geometria completa:
   si apre in qualsiasi PACS) e aggiunta all'elenco; facoltativamente anche come
   PNG, JPEG, TIFF, BMP o volume NumPy.

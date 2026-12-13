@@ -78,6 +78,11 @@ class PixelCache:
             self._data.move_to_end(key)
         return arr
 
+    def purge(self, paths: set) -> None:
+        """Libera la memoria delle immagini dei file indicati."""
+        for key in [k for k in self._data if k[0] in paths]:
+            self._size -= self._data.pop(key).nbytes
+
     def put(self, key, arr: np.ndarray):
         if key in self._data:
             return

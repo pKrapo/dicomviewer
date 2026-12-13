@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import os
+import math
 from typing import Optional
 
 import numpy as np
 from PySide6.QtCore import QSettings, QStandardPaths
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
@@ -57,12 +59,21 @@ class FolderPicker(QWidget):
 
 def _spin(value, lo, hi, step=0.5, suffix=" mm", decimals=2):
     s = QDoubleSpinBox()
-    s.setRange(lo, hi)
     s.setDecimals(decimals)
+    s.setRange(lo, hi)
     s.setSingleStep(step)
     s.setSuffix(suffix)
+    # un valore troppo piccolo (es. 0) diventa il minimo consentito invece di essere scartato
+    s.setCorrectionMode(QAbstractSpinBox.CorrectionMode.CorrectToNearestValue)
+    # il valore si applica quando si preme Invio o si esce dal campo
+    s.setKeyboardTracking(False)
     s.setValue(value)
     return s
+
+
+def _ceil(x: float, decimals: int) -> float:
+    f = 10 ** decimals
+    return math.ceil(x * f - 1e-9) / f
 
 
 class MPRSeriesDialog(QDialog):
@@ -100,25 +111,43 @@ class MPRSeriesDialog(QDialog):
         rbox.addLayout(rl)
         form.addRow("Estensione:", rbox)
 
-        default_sp = 3.0 if vol.min_spacing < 3 else round(vol.min_spacing, 2)
-        self.spacing = _spin(default_sp, 0.1, 100, 0.5)
-        form.addRow("Distanza fra le immagini:", self.spacing)
-        self.thick = _spin(default_sp, 0, 100, 0.5)
+        # valori minimi ricostruibili: non ha senso scendere sotto la risoluzione del volume
+        self.min_spacing = _ceil(vol.min_spacing, 2)
+        self.min_thick = self.min_spacing
+        self.min_pixel = _ceil(min(vol.row_spacing, vol.col_spacing), 3)
+        default_sp = max(3.0, self.min_spacing)
+        self.spacing = _spin(default_sp, self.min_spacing, 100, 0.5)
+        sl = QHBoxLayout()
+        sl.addWidget(self.spacing)
+        sl.addWidget(QLabel(f"(minimo {self.min_spacing:g} mm)"))
+        sl.addStretch(1)
+        form.addRow("Distanza fra le immagini:", sl)
+        self.thick = _spin(default_sp, self.min_thick, 100, 0.5)
         self.mode = QComboBox()
         self.mode.addItems(["Media", "MIP", "MinIP"])
         tl = QHBoxLayout()
         tl.addWidget(self.thick)
         tl.addWidget(self.mode)
-        tl.addWidget(QLabel("(0 = piano sottile)"))
+        tl.addWidget(QLabel(f"(minimo {self.min_thick:g} mm = piano sottile)"))
+        tl.addStretch(1)
         form.addRow("Spessore:", tl)
-        self.pixel = _spin(round(vol.min_spacing, 3), 0.1, 10, 0.1, decimals=3)
-        form.addRow("Dimensione pixel:", self.pixel)
+        self.pixel = _spin(self.min_pixel, self.min_pixel, 10, 0.1, decimals=3)
+        pl = QHBoxLayout()
+        pl.addWidget(self.pixel)
+        pl.addWidget(QLabel(f"(minimo {self.min_pixel:g} mm)"))
+        pl.addStretch(1)
+        form.addRow("Dimensione pixel:", pl)
+        hint = QLabel("Scrivendo 0 (o un valore troppo piccolo) il campo passa al minimo. "
+                      "Invio conferma il valore; per creare la serie usa \"Crea serie\".")
+        hint.setStyleSheet("color:#999;")
+        hint.setWordWrap(True)
         self.desc = QLineEdit()
         self.desc.textEdited.connect(lambda _: setattr(self, "_auto_desc", False))
         form.addRow("Descrizione serie:", self.desc)
         self.info = QLabel()
         self.info.setStyleSheet("color:#d9a400;")
         form.addRow("", self.info)
+        form.addRow("", hint)
 
         out = QGroupBox("Salvataggio")
         ol = QFormLayout(out)
@@ -149,6 +178,10 @@ class MPRSeriesDialog(QDialog):
         bb.accepted.connect(self._accept)
         bb.rejected.connect(self.reject)
         self.ok_button = bb.button(QDialogButtonBox.StandardButton.Ok)
+        # Invio non deve avviare la creazione: nessun pulsante predefinito
+        for b in bb.buttons():
+            b.setAutoDefault(False)
+            b.setDefault(False)
 
         lay = QVBoxLayout(self)
         lay.addLayout(form)
@@ -163,6 +196,23 @@ class MPRSeriesDialog(QDialog):
         mpr.geometryChanged.connect(self._geometry_changed)
         self.setWindowTitle("Crea serie dall'MPR — l'anteprima è visibile nelle viste")
         self._update()
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            fw = self.focusWidget()
+            if isinstance(fw, QAbstractSpinBox):
+                fw.interpretText()  # applica il valore scritto (con correzione al minimo)
+                fw.selectAll()
+            elif hasattr(fw, "click") and fw is not None and fw.isEnabled() \
+                    and fw.metaObject().className() == "QPushButton":
+                fw.click()  # pulsante con il focus: Invio lo preme
+                return
+            self._update()
+            return
+        super().keyPressEvent(e)
+
+    def _thin(self) -> bool:
+        return self.thick.value() <= self.min_thick + 1e-6
 
     def _geometry_changed(self):
         # i nomi dei piani cambiano con le rotazioni del mirino
@@ -181,13 +231,13 @@ class MPRSeriesDialog(QDialog):
         k = self.plane.currentIndex()
         u, v = self.mpr.state.axes[k]
         part = self.range_part.isChecked()
-        slab = self.thick.value()
+        slab = 0.0 if self._thin() else self.thick.value()
         mode = ["avg", "mip", "minip"][self.mode.currentIndex()]
         return plan_mpr_series(
             self.mpr.volume, np.array(u), np.array(v), self.mpr.state.center,
             self.spacing.value(), self.r_from.value() if part else None,
             self.r_to.value() if part else None,
-            slab if slab > 0.01 else 0.0, mode, self.pixel.value(), self.desc.text().strip())
+            slab, mode, self.pixel.value(), self.desc.text().strip())
 
     def _update(self):
         part = self.range_part.isChecked()
@@ -198,8 +248,8 @@ class MPRSeriesDialog(QDialog):
             tilt = self.mpr.state.tilt(k)
             name = SHORT[k] + (f" obl{tilt:.0f}" if tilt >= 0.5 else "")
             t = self.thick.value()
-            kind = ["MPR", "MIP", "MinIP"][self.mode.currentIndex()] if t > 0.01 else "MPR"
-            self.desc.setText(f"{kind} {name} {t if t > 0.01 else self.spacing.value():g}mm")
+            kind = "MPR" if self._thin() else ["MPR", "MIP", "MinIP"][self.mode.currentIndex()]
+            self.desc.setText(f"{kind} {name} {t:g}mm")
         try:
             p = self.plan()
             self.info.setText(f"Verranno create {len(p)} immagini da {p.width}×{p.height} pixel")

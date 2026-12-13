@@ -191,14 +191,26 @@ class VolumeJob(QObject):
 
 
 # ------------------------------------------------------------ series tree
+STUDY_ROLE = Qt.ItemDataRole.UserRole + 1
+
+
 class SeriesTree(QTreeWidget):
+    deleteRequested = Signal()
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setHeaderHidden(True)
         self.setIconSize(QSize(64, 64))
         self.setDragEnabled(True)
         self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
-        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # più elementi selezionabili (Cmd/Ctrl o Maiusc + clic) per rimuoverli insieme
+        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+
+    def keyPressEvent(self, e):
+        if e.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            self.deleteRequested.emit()
+            return
+        super().keyPressEvent(e)
 
     def startDrag(self, actions):
         item = self.currentItem()
@@ -253,6 +265,7 @@ class MainWindow(QMainWindow):
         self.tree.itemDoubleClicked.connect(self._tree_double_click)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
+        self.tree.deleteRequested.connect(self.remove_selected)
         dock = QDockWidget("Studi e serie", self)
         dock.setObjectName("series_dock")
         dock.setWidget(self.tree)
@@ -861,15 +874,93 @@ class MainWindow(QMainWindow):
 
     def _tree_menu(self, pos):
         item = self.tree.itemAt(pos)
-        key = item.data(0, Qt.ItemDataRole.UserRole) if item else None
-        if not key:
+        if item is None:
             return
-        s = self.series_by_key[key]
+        if not item.isSelected():
+            self.tree.clearSelection()
+            item.setSelected(True)
+        key = item.data(0, Qt.ItemDataRole.UserRole)
         menu = QMenu(self)
-        menu.addAction("Mostra nella finestra attiva", lambda: self._tree_double_click(item, 0))
-        menu.addAction("Apri MPR", lambda: self.open_mpr(s))
-        menu.addAction("Esporta serie…", lambda: self.export_series_dialog(s))
+        if key:
+            s = self.series_by_key[key]
+            menu.addAction("Mostra nella finestra attiva", lambda: self._tree_double_click(item, 0))
+            menu.addAction("Apri MPR", lambda: self.open_mpr(s))
+            menu.addAction("Esporta serie…", lambda: self.export_series_dialog(s))
+            menu.addSeparator()
+        n = len(self.tree.selectedItems())
+        if n > 1:
+            label = f"Rimuovi {n} elementi dall'elenco"
+        elif key:
+            label = "Rimuovi serie dall'elenco"
+        else:
+            label = "Rimuovi studio dall'elenco"
+        menu.addAction(label + "\tCanc", self.remove_selected)
         menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------ rimozione
+    def remove_selected(self):
+        """Rimuove dall'elenco gli studi/serie selezionati (i file non vengono toccati)."""
+        studies_by_uid = {st.study_uid: st for st in self.studies}
+        series: list[Series] = []
+        n_studies = 0
+        for item in self.tree.selectedItems():
+            key = item.data(0, Qt.ItemDataRole.UserRole)
+            uid = item.data(0, STUDY_ROLE)
+            if key and key in self.series_by_key:
+                series.append(self.series_by_key[key])
+            elif uid in studies_by_uid:
+                n_studies += 1
+                series.extend(studies_by_uid[uid].series)
+        series = list({id(s): s for s in series}.values())
+        if not series:
+            return
+        if n_studies and len(series) > 0:
+            what = (f"{n_studies} studi" if n_studies > 1 else "lo studio selezionato")
+            what += f" ({len(series)} serie)"
+        else:
+            what = (f"{len(series)} serie" if len(series) > 1
+                    else f"la serie \"{series[0].description or series[0].series_number}\"")
+        ans = QMessageBox.question(
+            self, "Rimuovi dall'elenco",
+            f"Rimuovere {what} dall'elenco?\n\nI file sul disco o sul CD non vengono cancellati.")
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        self.remove_series(series)
+
+    def remove_series(self, series: list[Series]):
+        gone = {id(s) for s in series}
+        for st in self.studies:
+            st.series = [s for s in st.series if id(s) not in gone]
+        self.studies = [st for st in self.studies if st.series]
+        # finestre e schede MPR che mostravano queste serie
+        for vp in self.viewports:
+            if vp.series is not None and id(vp.series) in gone:
+                vp.set_series(None)
+        for i in reversed(range(1, self.tabs.count())):
+            w = self.tabs.widget(i)
+            if isinstance(w, MPRWidget) and id(w.volume.series) in gone:
+                dlg = getattr(w, "_series_dialog", None)
+                if dlg is not None:
+                    dlg.reject()
+                self._close_tab(i)
+        # memoria e miniature
+        from .series import PIXEL_CACHE
+
+        PIXEL_CACHE.purge({inst.path for s in series for inst in s.instances})
+        for s in series:
+            getattr(self, "_thumbs", {}).pop(self._key(s), None)
+        # serie create dall'MPR senza salvataggio: i file temporanei si possono cancellare
+        tmp = os.path.normcase(os.path.abspath(app_data_folder()))
+        for s in series:
+            dirs = {os.path.dirname(os.path.abspath(i.path)) for i in s.instances}
+            for d in dirs:
+                if os.path.normcase(d).startswith(tmp + os.sep):
+                    import shutil
+
+                    shutil.rmtree(d, ignore_errors=True)
+        self._refresh_tree()
+        self.update_references()
+        self.statusBar().showMessage(f"Rimosse {len(series)} serie dall'elenco", 4000)
 
     # ----------------------------------------------------------- import
     def open_folder_dialog(self):
@@ -953,6 +1044,7 @@ class MainWindow(QMainWindow):
         self._tree_items: dict[str, QTreeWidgetItem] = {}
         for st in self.studies:
             top = QTreeWidgetItem([st.label()])
+            top.setData(0, STUDY_ROLE, st.study_uid)
             f = top.font(0)
             f.setBold(True)
             top.setFont(0, f)

@@ -1,0 +1,121 @@
+"""Test dell'interfaccia (eseguiti senza schermo, piattaforma Qt 'offscreen')."""
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QMessageBox  # noqa: E402
+
+from test_core import studies  # noqa: E402,F401  (fixture)
+
+
+@pytest.fixture
+def win(qapp, studies, monkeypatch):
+    import dicomviewer.mainwindow as mw
+    from dicomviewer.loader import load_studies
+
+    monkeypatch.setattr(QMessageBox, "question",
+                        staticmethod(lambda *a, **k: QMessageBox.StandardButton.Yes))
+    monkeypatch.setattr(QMessageBox, "information", staticmethod(lambda *a, **k: None))
+    w = mw.MainWindow()
+    w.media_timer.stop()
+    w.resize(1200, 800)
+    w.show()
+    # copia indipendente degli studi (la rimozione li modifica)
+    root = os.path.dirname(os.path.dirname(os.path.dirname(studies[0].series[0].instances[0].path)))
+    w._import_done(load_studies(root), root)
+    yield w
+    w.close()
+
+
+def wait_for(cond, timeout_ms=30000):
+    import time
+
+    from PySide6.QtWidgets import QApplication
+
+    end = time.time() + timeout_ms / 1000
+    while not cond() and time.time() < end:
+        QApplication.processEvents()
+        QTest.qWait(20)
+    assert cond()
+
+
+def items_by_text(w, text):
+    out = []
+    for i in range(w.tree.topLevelItemCount()):
+        top = w.tree.topLevelItem(i)
+        if text in top.text(0):
+            out.append(top)
+        for j in range(top.childCount()):
+            if text in top.child(j).text(0):
+                out.append(top.child(j))
+    return out
+
+
+def test_remove_series_with_delete_key(win):
+    n0 = len(win.series_by_key)
+    item = items_by_text(win, "Torace 1.25mm")[0]
+    s = win.series_by_key[item.data(0, Qt.ItemDataRole.UserRole)]
+    win.viewports[0].set_series(s)
+    win.open_mpr(s)
+    wait_for(lambda: win.current_mpr() is not None)
+    assert win.tabs.count() == 2
+    win.tree.clearSelection()
+    item.setSelected(True)
+    win.tree.setFocus()
+    QTest.keyClick(win.tree, Qt.Key.Key_Delete)
+    assert len(win.series_by_key) == n0 - 1
+    assert not items_by_text(win, "Torace 1.25mm")
+    assert win.viewports[0].series is None  # la finestra che la mostrava è stata svuotata
+    assert win.tabs.count() == 1  # la scheda MPR è stata chiusa
+
+
+def test_remove_whole_study(win):
+    n_studies = len(win.studies)
+    top = items_by_text(win, "(precedente)")[0]
+    win.tree.clearSelection()
+    top.setSelected(True)
+    win.remove_selected()
+    assert len(win.studies) == n_studies - 1
+    assert not items_by_text(win, "(precedente)")
+
+
+def test_series_dialog_zero_and_enter(win):
+    from dicomviewer.dialogs import MPRSeriesDialog
+
+    s = win.series_by_key[items_by_text(win, "Torace 1.25mm")[0].data(0, Qt.ItemDataRole.UserRole)]
+    win.open_mpr(s)
+    wait_for(lambda: win.current_mpr() is not None)
+    m = win.current_mpr()
+    win.create_mpr_series(m)
+    dlg = m._series_dialog
+    assert isinstance(dlg, MPRSeriesDialog) and dlg.isVisible()
+    accepted = []
+    dlg.accepted.connect(lambda: accepted.append(True))
+    for spin, minimum in ((dlg.spacing, dlg.min_spacing), (dlg.thick, dlg.min_thick),
+                          (dlg.pixel, dlg.min_pixel)):
+        spin.setFocus()
+        spin.lineEdit().selectAll()
+        QTest.keyClicks(spin.lineEdit(), "0")
+        QTest.keyClick(spin, Qt.Key.Key_Return)
+        assert spin.value() == pytest.approx(minimum), "0 deve diventare il minimo"
+        assert dlg.isVisible() and not accepted, "Invio non deve creare la serie"
+    # un valore normale viene salvato con Invio e aggiorna l'anteprima
+    dlg.spacing.setFocus()
+    dlg.spacing.lineEdit().selectAll()
+    QTest.keyClicks(dlg.spacing.lineEdit(), "7")
+    QTest.keyClick(dlg.spacing, Qt.Key.Key_Enter)
+    assert dlg.spacing.value() == pytest.approx(7)
+    assert m.preview is not None
+    assert m.preview.positions[1] - m.preview.positions[0] == pytest.approx(7)
+    assert dlg.isVisible() and not accepted
+    # spessore minimo = piano sottile
+    dlg.thick.setValue(dlg.min_thick)
+    assert dlg.plan().slab == 0.0
+    dlg.reject()
+    assert m.preview is None
