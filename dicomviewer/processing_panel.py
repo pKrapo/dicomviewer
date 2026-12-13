@@ -216,6 +216,8 @@ class ProcessingPanel(QWidget):
                 r.check.setChecked(r.step.key in config)
                 if r.step.key in config and r.step.strength:
                     r.set_strength(config[r.step.key])
+                elif r.step.strength and r.step.strength.defaults:
+                    r.set_strength(r.step.strength.default_for(modality))  # es. rete v2: TC 1,0, RM 0,6
                 r._update_slider_enabled()
             has = bool(getattr(vp, "filter", None))
             self.original.setEnabled(has)

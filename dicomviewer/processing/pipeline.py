@@ -53,6 +53,11 @@ class Strength:
     label: str = "Forza"
     # limite per modalità (es. TC: BM3D oltre 0,6 cancella i dettagli piccoli)
     caps: dict = field(default_factory=dict)
+    # valore iniziale per modalità (es. rete v2: 1,0 in TC, 0,6 in RM)
+    defaults: dict = field(default_factory=dict)
+
+    def default_for(self, modality: str) -> float:
+        return self.defaults.get((modality or "").upper(), self.default)
 
     def maximum_for(self, modality: str) -> float:
         return min(self.maximum, self.caps.get((modality or "").upper(), self.maximum))
