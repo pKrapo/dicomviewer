@@ -36,6 +36,20 @@ def selftest(folder: str) -> int:
             except Exception as exc:
                 ok = False
                 print(f"ERR {s.label()}: {exc}")
+    # denoiser BM3D (librerie native incluse nel pacchetto?)
+    try:
+        import numpy as np
+
+        from dicomviewer.processing.denoiser import denoise_image
+
+        rng = np.random.default_rng(0)
+        test = (rng.normal(0, 20, (96, 96)) + 100).astype(np.float32)
+        out = denoise_image(test, 1.0, 2, "MR")
+        assert out.shape == test.shape and out.std() < test.std()
+        print("OK  denoiser BM3D")
+    except Exception as exc:
+        ok = False
+        print(f"ERR denoiser BM3D: {exc}")
     # formati immagine per l'esportazione (plugin Qt presenti nel pacchetto?)
     import tempfile
 

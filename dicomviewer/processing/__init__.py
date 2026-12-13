@@ -49,7 +49,7 @@ def available_filters() -> list[ImageFilter]:
 
 # Moduli dei filtri: aggiungere qui il nome del modulo del denoiser
 # (necessario per l'app impacchettata, dove la scoperta automatica non funziona).
-PLUGIN_MODULES = ["smoothing"]
+PLUGIN_MODULES = ["smoothing", "denoiser"]
 
 
 def load_plugins() -> None:

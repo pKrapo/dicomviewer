@@ -6,3 +6,5 @@ pylibjpeg>=2.0
 pylibjpeg-libjpeg>=2.1
 pylibjpeg-openjpeg>=2.3
 pylibjpeg-rle>=2.0
+# Riduzione del rumore (BM3D, licenza solo uso non commerciale)
+bm3d>=4.0.3

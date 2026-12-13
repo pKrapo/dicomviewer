@@ -65,7 +65,13 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
   con le scritte.
 - Finestra/livello (preset TC F2–F8), zoom, pan, inversione, valore HU sotto il cursore,
   marcatori di orientamento, miniature delle serie.
-- **Pipeline di elaborazione** pronta per il denoiser (menu *Elaborazione*, vedi sotto).
+- **Riduzione del rumore BM3D** (menu *Elaborazione* o clic destro → filtro), in due forze:
+  *leggera* e *standard*. Stima da sola il livello di rumore di ogni immagine, tiene conto
+  del rumore "a grana" delle immagini ingrandite in ricostruzione e non tocca i pixel fuori
+  dal campo di vista. In TC la forza è limitata per non appiattire i dettagli piccoli.
+  La prima immagine richiede qualche secondo; le slice vicine vengono calcolate in anticipo
+  in background. Uso sperimentale, solo visualizzazione. Il pacchetto `bm3d` è gratuito
+  solo per uso non commerciale.
 
 ## Comandi
 
