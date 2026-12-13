@@ -1,0 +1,8 @@
+PySide6>=6.6
+pydicom>=3.0
+numpy>=1.26
+# Decoder per immagini compresse (JPEG, JPEG-LS, JPEG 2000, RLE) presenti nei CD
+pylibjpeg>=2.0
+pylibjpeg-libjpeg>=2.1
+pylibjpeg-openjpeg>=2.3
+pylibjpeg-rle>=2.0

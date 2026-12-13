@@ -1,0 +1,67 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+          - os: macos-14        # Apple Silicon
+            name: macos-arm64
+          - os: macos-13        # Intel
+            name: macos-x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Dipendenze
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: Test
+        run: python -m pytest -q tests
+      - name: Build (PyInstaller)
+        run: pyinstaller packaging/DicomViewer.spec --noconfirm --distpath dist --workpath build
+      - name: Verifica eseguibile (selftest)
+        shell: bash
+        run: |
+          python scripts/make_test_data.py test_cd
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            dist/DicomViewer.app/Contents/MacOS/DicomViewer --selftest test_cd
+          else
+            pwsh -c '$p = Start-Process dist/DicomViewer/DicomViewer.exe -ArgumentList "--selftest","test_cd" -Wait -PassThru; exit $p.ExitCode'
+          fi
+      - name: Pacchetto macOS (.dmg)
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --deep --sign - dist/DicomViewer.app
+          hdiutil create -volname DicomViewer -srcfolder dist/DicomViewer.app -ov -format UDZO \
+            dist/DicomViewer-${{ matrix.name }}.dmg
+      - name: Pacchetto Windows (.zip)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist/DicomViewer/* -DestinationPath dist/DicomViewer-${{ matrix.name }}.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DicomViewer-${{ matrix.name }}
+          path: |
+            dist/*.dmg
+            dist/*.zip
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.dmg
+            dist/*.zip

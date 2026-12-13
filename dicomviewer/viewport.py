@@ -1,0 +1,377 @@
+"""Finestra di visualizzazione di una serie (una "viewport")."""
+from __future__ import annotations
+
+from typing import Optional
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QImage, QPainter, QPen
+from PySide6.QtWidgets import QMenu, QWidget
+
+from .processing import ImageFilter, available_filters
+from .series import Series
+
+SERIES_MIME = "application/x-dicomviewer-series"
+
+# Preset di finestra (centro, ampiezza) per TC
+WINDOW_PRESETS = {
+    "Polmone": (-600, 1500),
+    "Mediastino": (40, 400),
+    "Addome": (50, 350),
+    "Fegato": (60, 160),
+    "Osso": (400, 1800),
+    "Encefalo": (40, 80),
+    "Stroke": (35, 40),
+}
+
+
+def _orientation_letter(v: np.ndarray) -> str:
+    """Lettera anatomica per un vettore in coordinate paziente (LPS)."""
+    letters = (("R", "L"), ("A", "P"), ("I", "S"))
+    out = ""
+    order = np.argsort(-np.abs(v))
+    for axis in order[:2]:
+        if abs(v[axis]) > 0.25:
+            out += letters[axis][1] if v[axis] > 0 else letters[axis][0]
+    return out
+
+
+class Viewport(QWidget):
+    activated = Signal(object)  # self
+    sliceChanged = Signal(object)  # self (solo per cambi fatti dall'utente)
+    maximizeRequested = Signal(object)
+    seriesDropped = Signal(object, str)  # self, chiave serie
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMinimumSize(120, 120)
+        self.setAcceptDrops(True)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.series: Optional[Series] = None
+        self.index = 0
+        self.prev_index = 0
+        self.center = 0.0
+        self.width_ = 1.0
+        self.zoom = 1.0  # rispetto al "fit"
+        self.pan = QPointF(0, 0)
+        self.invert = False
+        self.active = False
+        self.linked = True  # partecipa alla sincronizzazione
+        self.show_overlay = True
+        self.filter: Optional[ImageFilter] = None
+        self.sync_pos: Optional[float] = None  # posizione "virtuale" in mm
+        self.mouse_mode = "window"  # tasto sinistro: window | pan | zoom | scroll
+        self._drag_start = None
+        self._drag_button = None
+        self._drag_state = None
+        self._qimage_key = None
+        self._qimage: Optional[QImage] = None
+        self._qimage_buf = None
+        self._pixel_value: Optional[str] = None
+
+    # ------------------------------------------------------------------ API
+    def set_series(self, series: Optional[Series], index: Optional[int] = None) -> None:
+        self.series = series
+        self.zoom, self.pan = 1.0, QPointF(0, 0)
+        self._qimage_key = None
+        self.sync_pos = None
+        if series is not None and len(series):
+            self.index = len(series) // 2 if index is None else max(0, min(index, len(series) - 1))
+            self.center, self.width_ = series.default_window()
+        else:
+            self.index = 0
+        self.update()
+
+    def set_index(self, index: int, user: bool = False) -> None:
+        if self.series is None or not len(self.series):
+            return
+        index = max(0, min(index, len(self.series) - 1))
+        if index == self.index and not user:
+            return
+        changed = index != self.index
+        self.prev_index = self.index
+        self.index = index
+        if user:
+            self.sync_pos = None
+        self.update()
+        if user and changed:
+            self.sliceChanged.emit(self)
+
+    def scroll(self, delta: int) -> None:
+        self.set_index(self.index + delta, user=True)
+
+    def set_window(self, center: float, width: float) -> None:
+        self.center, self.width_ = center, max(1.0, width)
+        self.update()
+
+    def reset_view(self) -> None:
+        self.zoom, self.pan = 1.0, QPointF(0, 0)
+        if self.series is not None:
+            self.center, self.width_ = self.series.default_window()
+        self.update()
+
+    def current_position(self) -> Optional[float]:
+        """Posizione della slice corrente lungo la normale (mm)."""
+        if self.series is None:
+            return None
+        pos = self.series.slice_positions()
+        return None if pos is None else float(pos[self.index])
+
+    # ------------------------------------------------------------ rendering
+    def _image(self) -> Optional[np.ndarray]:
+        if self.series is None or not len(self.series):
+            return None
+        img = self.series.pixels(self.index)
+        if self.filter is not None and img.ndim == 2:
+            img = self.filter.apply(img, self.series, self.index)
+        return img
+
+    def _build_qimage(self) -> Optional[QImage]:
+        key = (id(self.series), self.index, self.center, self.width_, self.invert,
+               self.filter.name if self.filter else None)
+        if key == self._qimage_key and self._qimage is not None:
+            return self._qimage
+        try:
+            img = self._image()
+        except Exception as exc:  # pixel non decodificabili
+            self._qimage, self._qimage_key = None, None
+            self._error = str(exc)
+            return None
+        self._error = None
+        if img is None:
+            return None
+        if img.ndim == 3:
+            buf = np.ascontiguousarray(255 - img if self.invert else img)
+            h, w, _ = buf.shape
+            qimg = QImage(buf.data, w, h, 3 * w, QImage.Format.Format_RGB888)
+        else:
+            lo = self.center - self.width_ / 2.0
+            buf = np.clip((img - lo) * (255.0 / self.width_), 0, 255).astype(np.uint8)
+            if self.series.photometric == "MONOCHROME1":
+                buf = 255 - buf
+            if self.invert:
+                buf = 255 - buf
+            buf = np.ascontiguousarray(buf)
+            h, w = buf.shape
+            qimg = QImage(buf.data, w, h, w, QImage.Format.Format_Grayscale8)
+        self._qimage_buf = buf  # mantiene viva la memoria
+        self._qimage, self._qimage_key = qimg, key
+        return qimg
+
+    def _image_rect(self, qimg: QImage) -> QRectF:
+        """Rettangolo di destinazione rispettando il pixel spacing."""
+        sy, sx = self.series.pixel_spacing if self.series else (1.0, 1.0)
+        w_mm, h_mm = qimg.width() * sx, qimg.height() * sy
+        fit = min(self.width() / w_mm, self.height() / h_mm) * self.zoom
+        w, h = w_mm * fit, h_mm * fit
+        cx = self.width() / 2 + self.pan.x()
+        cy = self.height() / 2 + self.pan.y()
+        return QRectF(cx - w / 2, cy - h / 2, w, h)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.fillRect(self.rect(), Qt.GlobalColor.black)
+        qimg = self._build_qimage()
+        if qimg is not None:
+            p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+            p.drawImage(self._image_rect(qimg), qimg)
+        if self.show_overlay:
+            self._draw_overlay(p)
+        if self.series is None:
+            p.setPen(QColor(110, 110, 110))
+            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
+                       "Trascina qui una serie\no fai doppio clic nell'elenco")
+        elif getattr(self, "_error", None):
+            p.setPen(QColor(230, 80, 80))
+            p.drawText(self.rect().adjusted(10, 10, -10, -10),
+                       Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+                       f"Impossibile decodificare l'immagine:\n{self._error}")
+        pen = QPen(QColor(255, 196, 0) if self.active else QColor(60, 60, 60))
+        pen.setWidth(2 if self.active else 1)
+        p.setPen(pen)
+        p.drawRect(self.rect().adjusted(0, 0, -1, -1))
+        p.end()
+
+    def _draw_overlay(self, p: QPainter):
+        s = self.series
+        if s is None:
+            return
+        font = QFont()
+        font.setPointSize(9)
+        p.setFont(font)
+        m = 6
+        r = self.rect().adjusted(m, m, -m, -m)
+        p.setPen(QColor(230, 230, 230))
+        tl = [s.patient_name, s.patient_id, s.study_description]
+        tr = [f"Se: {s.series_number}  {s.modality}", s.description, s.plane.value]
+        bl = [f"Img: {self.index + 1} / {len(s)}"]
+        pos = self.current_position()
+        if pos is not None:
+            bl.append(f"Pos: {pos:.1f} mm")
+        if s.slice_thickness:
+            bl.append(f"Spess.: {s.slice_thickness:g} mm")
+        if self._pixel_value:
+            bl.append(self._pixel_value)
+        br = [f"W: {self.width_:.0f}  L: {self.center:.0f}", f"Zoom: {self.zoom:.2f}x"]
+        if self.filter:
+            br.append(f"Filtro: {self.filter.name}")
+        link_txt = "Sync ●" if self.linked else "Sync ○"
+        br.append(link_txt)
+
+        def block(lines, align):
+            text = "\n".join(x for x in lines if x)
+            p.drawText(r, align, text)
+
+        A = Qt.AlignmentFlag
+        block(tl, A.AlignTop | A.AlignLeft)
+        block(tr, A.AlignTop | A.AlignRight)
+        block(bl, A.AlignBottom | A.AlignLeft)
+        block(br, A.AlignBottom | A.AlignRight)
+
+        ori = s.orientation
+        if ori is not None:
+            row, col = ori[:3], ori[3:]
+            p.setPen(QColor(255, 210, 90))
+            f2 = QFont(font)
+            f2.setBold(True)
+            p.setFont(f2)
+            w, h = self.width(), self.height()
+            p.drawText(QRectF(0, h / 2 - 10, 24, 20), A.AlignCenter, _orientation_letter(-row))
+            p.drawText(QRectF(w - 24, h / 2 - 10, 24, 20), A.AlignCenter, _orientation_letter(row))
+            p.drawText(QRectF(w / 2 - 20, m + 14, 40, 18), A.AlignCenter, _orientation_letter(-col))
+            p.drawText(QRectF(w / 2 - 20, h - m - 32, 40, 18), A.AlignCenter, _orientation_letter(col))
+
+        # Barra di scorrimento verticale
+        if len(s) > 1:
+            x = self.width() - 4
+            top, bottom = 40, self.height() - 60
+            p.setPen(QPen(QColor(80, 80, 80), 2))
+            p.drawLine(x, top, x, bottom)
+            y = top + (bottom - top) * self.index / (len(s) - 1)
+            p.setPen(QPen(QColor(255, 196, 0), 4))
+            p.drawLine(x, int(y) - 4, x, int(y) + 4)
+
+    # ---------------------------------------------------------------- mouse
+    def mousePressEvent(self, e):
+        self.activated.emit(self)
+        self._drag_start = e.position()
+        self._drag_button = e.button()
+        self._drag_state = (self.center, self.width_, self.zoom, QPointF(self.pan), self.index)
+
+    def mouseMoveEvent(self, e):
+        self._update_pixel_value(e.position())
+        if self._drag_start is None:
+            return
+        d = e.position() - self._drag_start
+        c0, w0, z0, pan0, idx0 = self._drag_state
+        btn = self._drag_button
+        mode = self.mouse_mode
+        if btn == Qt.MouseButton.RightButton:
+            mode = "zoom"
+        elif btn == Qt.MouseButton.MiddleButton:
+            mode = "pan"
+        if mode == "window":
+            scale = max(w0, 1.0) / 300.0
+            self.set_window(c0 - d.y() * scale, w0 + d.x() * scale)
+        elif mode == "zoom":
+            self.zoom = float(np.clip(z0 * (1.01 ** (-d.y())), 0.1, 40))
+            self.update()
+        elif mode == "pan":
+            self.pan = pan0 + d
+            self.update()
+        elif mode == "scroll":
+            self.set_index(idx0 + int(d.y() / 4), user=True)
+
+    def mouseReleaseEvent(self, e):
+        self._drag_start = None
+
+    def mouseDoubleClickEvent(self, e):
+        self.maximizeRequested.emit(self)
+
+    def wheelEvent(self, e):
+        self.activated.emit(self)
+        steps = e.angleDelta().y() / 120
+        if steps == 0:
+            return
+        if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.zoom = float(np.clip(self.zoom * (1.15 ** steps), 0.1, 40))
+            self.update()
+            return
+        step = -1 if steps > 0 else 1
+        n = max(1, int(abs(steps)))
+        self.scroll(step * n)
+
+    def leaveEvent(self, e):
+        self._pixel_value = None
+        self.update()
+
+    def _update_pixel_value(self, pos):
+        qimg = self._qimage
+        if qimg is None or self.series is None:
+            return
+        rect = self._image_rect(qimg)
+        if not rect.contains(pos):
+            if self._pixel_value:
+                self._pixel_value = None
+                self.update()
+            return
+        x = int((pos.x() - rect.x()) / rect.width() * qimg.width())
+        y = int((pos.y() - rect.y()) / rect.height() * qimg.height())
+        try:
+            img = self.series.pixels(self.index)
+            v = img[y, x]
+            unit = " HU" if self.series.modality == "CT" else ""
+            self._pixel_value = (f"({x}, {y})  {v:.0f}{unit}" if img.ndim == 2
+                                 else f"({x}, {y})  RGB {tuple(int(c) for c in v)}")
+        except Exception:
+            self._pixel_value = None
+        self.update()
+
+    def contextMenuEvent(self, e):
+        # il tasto destro trascinato fa zoom: mostra il menu solo se non c'è stato movimento
+        if self._drag_state and abs(self.zoom - self._drag_state[2]) > 1e-6:
+            return
+        menu = QMenu(self)
+        a = QAction("Sincronizza questa finestra", menu, checkable=True, checked=self.linked)
+        a.toggled.connect(self._set_linked)
+        menu.addAction(a)
+        menu.addAction("Ripristina vista", self.reset_view)
+        inv = QAction("Inverti scala di grigi", menu, checkable=True, checked=self.invert)
+        inv.toggled.connect(lambda v: (setattr(self, "invert", v), self.update()))
+        menu.addAction(inv)
+        wmenu = menu.addMenu("Finestra")
+        wmenu.addAction("Predefinita", lambda: self.set_window(*self.series.default_window())
+                        if self.series else None)
+        for name, (c, w) in WINDOW_PRESETS.items():
+            wmenu.addAction(f"{name}  (L {c} / W {w})", lambda c=c, w=w: self.set_window(c, w))
+        fmenu = menu.addMenu("Filtro")
+        none = QAction("Nessuno", fmenu, checkable=True, checked=self.filter is None)
+        none.triggered.connect(lambda: self.set_filter(None))
+        fmenu.addAction(none)
+        for f in available_filters():
+            act = QAction(f.name, fmenu, checkable=True, checked=self.filter is f)
+            act.triggered.connect(lambda _=False, f=f: self.set_filter(f))
+            fmenu.addAction(act)
+        menu.addSeparator()
+        menu.addAction("Svuota finestra", lambda: self.set_series(None))
+        menu.exec(e.globalPos())
+
+    def _set_linked(self, v: bool):
+        self.linked = v
+        self.update()
+
+    def set_filter(self, f: Optional[ImageFilter]):
+        self.filter = f
+        self._qimage_key = None
+        self.update()
+
+    # ----------------------------------------------------------- drag&drop
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasFormat(SERIES_MIME):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        key = bytes(e.mimeData().data(SERIES_MIME)).decode()
+        self.seriesDropped.emit(self, key)
+        e.acceptProposedAction()

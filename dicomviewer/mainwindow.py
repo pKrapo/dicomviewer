@@ -1,0 +1,596 @@
+"""Finestra principale: elenco studi/serie, griglia di viewport, toolbar."""
+from __future__ import annotations
+
+import os
+from typing import Optional
+
+import numpy as np
+from PySide6.QtCore import QMimeData, QObject, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QDrag, QIcon, QImage, QKeySequence, QPixmap
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QDockWidget, QFileDialog, QGridLayout, QInputDialog,
+    QLabel, QMainWindow, QMessageBox, QProgressDialog, QToolBar, QTreeWidget, QTreeWidgetItem,
+    QWidget,
+)
+
+from . import __version__
+from .loader import load_studies
+from .media import looks_like_dicom_media, removable_volumes
+from .series import Series, Study
+from .sync import SyncManager
+from .viewport import SERIES_MIME, WINDOW_PRESETS, Viewport
+
+LAYOUTS = [(1, 1), (1, 2), (2, 1), (2, 2), (1, 3), (2, 3), (3, 3), (1, 4)]
+
+
+# --------------------------------------------------------------- workers
+class ImportWorker(QObject):
+    progress = Signal(int, int)
+    finished = Signal(list, str)
+    failed = Signal(str)
+
+    def __init__(self, root: str):
+        super().__init__()
+        self.root = root
+        self.cancel = False
+
+    def run(self):
+        try:
+            studies = load_studies(self.root, self.progress.emit, lambda: self.cancel)
+            self.finished.emit(studies, self.root)
+        except Exception as exc:  # pragma: no cover
+            self.failed.emit(str(exc))
+
+
+class ThumbnailWorker(QObject):
+    ready = Signal(str, object)  # chiave serie, array uint8
+    done = Signal()
+
+    def __init__(self, items: list[tuple[str, Series]]):
+        super().__init__()
+        self.items = items
+
+    def run(self):
+        for key, s in self.items:
+            try:
+                img = s.pixels(len(s) // 2)
+                if img.ndim == 2:
+                    c, w = s.default_window()
+                    img = np.clip((img - (c - w / 2)) * (255.0 / w), 0, 255).astype(np.uint8)
+                    if s.photometric == "MONOCHROME1":
+                        img = 255 - img
+                step = max(1, max(img.shape[:2]) // 96)
+                self.ready.emit(key, np.ascontiguousarray(img[::step, ::step]))
+            except Exception:
+                pass
+        self.done.emit()
+
+
+class ImportJob(QObject):
+    """Gestisce un'importazione: vive nel thread GUI, così i suoi slot
+    (barra di avanzamento, risultati) vengono eseguiti nel thread corretto."""
+
+    def __init__(self, win: "MainWindow", path: str):
+        super().__init__(win)
+        self.win, self.path = win, path
+        self.dlg = QProgressDialog("Lettura delle immagini…", "Annulla", 0, 0, win)
+        self.dlg.setWindowTitle("Importazione")
+        self.dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        self.dlg.setMinimumDuration(300)
+        self.worker = ImportWorker(path)
+        self.thread = QThread(self)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.progress.connect(self.on_progress)
+        self.worker.finished.connect(self.on_finished)
+        self.worker.failed.connect(self.on_failed)
+        self.dlg.canceled.connect(self.on_cancel)
+
+    def start(self):
+        self.thread.start()
+
+    def on_cancel(self):
+        self.worker.cancel = True
+
+    def on_progress(self, done: int, total: int):
+        self.dlg.setMaximum(total)
+        self.dlg.setValue(done)
+        self.dlg.setLabelText(f"Lettura delle immagini… {done}/{total}")
+
+    def _finish(self):
+        self.dlg.close()
+        self.thread.quit()
+        self.thread.wait()
+        if self in self.win._jobs:
+            self.win._jobs.remove(self)
+
+    def on_finished(self, studies: list, root: str):
+        self._finish()
+        self.win._import_done(studies, root)
+
+    def on_failed(self, msg: str):
+        self._finish()
+        QMessageBox.critical(self.win, "Errore di importazione", msg)
+
+
+# ------------------------------------------------------------ series tree
+class SeriesTree(QTreeWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setHeaderHidden(True)
+        self.setIconSize(QSize(64, 64))
+        self.setDragEnabled(True)
+        self.setDragDropMode(QAbstractItemView.DragDropMode.DragOnly)
+        self.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+
+    def startDrag(self, actions):
+        item = self.currentItem()
+        key = item.data(0, Qt.ItemDataRole.UserRole) if item else None
+        if not key:
+            return
+        mime = QMimeData()
+        mime.setData(SERIES_MIME, key.encode())
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        if not item.icon(0).isNull():
+            drag.setPixmap(item.icon(0).pixmap(64, 64))
+        drag.exec(Qt.DropAction.CopyAction)
+
+
+# ------------------------------------------------------------ main window
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(f"DICOM Viewer {__version__}")
+        self.resize(1400, 900)
+        self.setAcceptDrops(True)
+        self.studies: list[Study] = []
+        self.series_by_key: dict[str, Series] = {}
+        self.viewports: list[Viewport] = []
+        self.active: Optional[Viewport] = None
+        self.maximized: Optional[Viewport] = None
+        self.sync = SyncManager()
+        self.rows, self.cols = 1, 2
+        self._threads: list[QThread] = []
+        self._jobs: list[ImportJob] = []
+        self._known_volumes = set(removable_volumes())
+        self._asked_volumes: set[str] = set()
+
+        self.grid_host = QWidget()
+        self.grid = QGridLayout(self.grid_host)
+        self.grid.setContentsMargins(0, 0, 0, 0)
+        self.grid.setSpacing(2)
+        self.grid_host.setStyleSheet("background:#111;")
+        self.setCentralWidget(self.grid_host)
+
+        self.tree = SeriesTree()
+        self.tree.itemDoubleClicked.connect(self._tree_double_click)
+        dock = QDockWidget("Studi e serie", self)
+        dock.setObjectName("series_dock")
+        dock.setWidget(self.tree)
+        dock.setMinimumWidth(300)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        self.series_dock = dock
+
+        self._build_actions()
+        self.set_layout(1, 2)
+        self.statusBar().showMessage("Apri una cartella o inserisci un CD con immagini DICOM.")
+
+        # Controllo periodico dei supporti rimovibili (CD/DVD/USB)
+        self.media_timer = QTimer(self)
+        self.media_timer.timeout.connect(self._poll_media)
+        self.media_timer.start(3000)
+
+    # --------------------------------------------------------------- UI
+    def _build_actions(self):
+        tb = QToolBar("Strumenti")
+        tb.setObjectName("main_toolbar")
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.addToolBar(tb)
+
+        file_menu = self.menuBar().addMenu("&File")
+        a_open = QAction("Apri cartella…", self, shortcut=QKeySequence.StandardKey.Open)
+        a_open.triggered.connect(self.open_folder_dialog)
+        a_cd = QAction("Importa da CD/DVD/USB…", self, shortcut="Ctrl+D")
+        a_cd.triggered.connect(self.import_from_media)
+        a_clear = QAction("Chiudi tutti gli studi", self)
+        a_clear.triggered.connect(self.clear_all)
+        a_quit = QAction("Esci", self, shortcut=QKeySequence.StandardKey.Quit)
+        a_quit.triggered.connect(self.close)
+        for a in (a_open, a_cd):
+            file_menu.addAction(a)
+            tb.addAction(a)
+        file_menu.addSeparator()
+        file_menu.addAction(a_clear)
+        file_menu.addAction(a_quit)
+        tb.addSeparator()
+
+        view_menu = self.menuBar().addMenu("&Visualizza")
+        lay_menu = view_menu.addMenu("Layout")
+        tb.addWidget(QLabel(" Layout: "))
+        group = QActionGroup(self)
+        for r, c in LAYOUTS:
+            a = QAction(f"{r}×{c}", self, checkable=True)
+            a.setChecked((r, c) == (self.rows, self.cols))
+            a.triggered.connect(lambda _=False, r=r, c=c: self.set_layout(r, c))
+            group.addAction(a)
+            lay_menu.addAction(a)
+            if (r, c) in [(1, 1), (1, 2), (2, 2), (2, 3)]:
+                tb.addAction(a)
+        self.layout_group = group
+        tb.addSeparator()
+
+        tb.addWidget(QLabel(" Mouse: "))
+        mgroup = QActionGroup(self)
+        for mode, label, key in [("window", "Finestra W/L", "W"), ("pan", "Sposta", "P"),
+                                 ("zoom", "Zoom", "Z"), ("scroll", "Scorri", "X")]:
+            a = QAction(label, self, checkable=True, shortcut=key)
+            a.setChecked(mode == "window")
+            a.triggered.connect(lambda _=False, m=mode: self.set_mouse_mode(m))
+            mgroup.addAction(a)
+            tb.addAction(a)
+            view_menu.addAction(a)
+        tb.addSeparator()
+
+        self.a_sync = QAction("Sincronizza scorrimento", self, checkable=True, checked=True,
+                              shortcut="S")
+        self.a_sync.toggled.connect(self._toggle_sync)
+        tb.addAction(self.a_sync)
+        view_menu.addSeparator()
+        view_menu.addAction(self.a_sync)
+
+        a_reset = QAction("Ripristina", self, shortcut="R")
+        a_reset.triggered.connect(lambda: self.active and self.active.reset_view())
+        a_inv = QAction("Inverti", self, shortcut="I")
+        a_inv.triggered.connect(self._invert_active)
+        a_ovl = QAction("Mostra informazioni", self, checkable=True, checked=True, shortcut="O")
+        a_ovl.toggled.connect(self._toggle_overlay)
+        for a in (a_reset, a_inv):
+            tb.addAction(a)
+            view_menu.addAction(a)
+        view_menu.addAction(a_ovl)
+        view_menu.addAction(self.series_dock.toggleViewAction())
+
+        wl_menu = self.menuBar().addMenu("&Finestra")
+        for i, (name, (c, w)) in enumerate(WINDOW_PRESETS.items(), 1):
+            a = QAction(f"{name}  (L {c} / W {w})", self, shortcut=f"F{i + 1}")
+            a.triggered.connect(lambda _=False, c=c, w=w: self.active and self.active.set_window(c, w))
+            wl_menu.addAction(a)
+        a_def = QAction("Predefinita", self, shortcut="F1")
+        a_def.triggered.connect(
+            lambda: self.active and self.active.series
+            and self.active.set_window(*self.active.series.default_window()))
+        wl_menu.insertAction(wl_menu.actions()[0], a_def)
+
+        self.proc_menu = self.menuBar().addMenu("&Elaborazione")
+        self._rebuild_processing_menu()
+
+        help_menu = self.menuBar().addMenu("&Aiuto")
+        help_menu.addAction("Comandi", self._show_help)
+
+    def _rebuild_processing_menu(self):
+        from .processing import available_filters
+
+        self.proc_menu.clear()
+        self.proc_menu.addAction("Nessun filtro (finestra attiva)",
+                                 lambda: self.active and self.active.set_filter(None))
+        for f in available_filters():
+            self.proc_menu.addAction(f"{f.name} (finestra attiva)",
+                                     lambda f=f: self.active and self.active.set_filter(f))
+            self.proc_menu.addAction(f"{f.name} (tutte le finestre)",
+                                     lambda f=f: [v.set_filter(f) for v in self.viewports])
+
+    def _show_help(self):
+        QMessageBox.information(self, "Comandi", (
+            "Rotella: scorre le immagini\n"
+            "Ctrl + rotella: zoom\n"
+            "Tasto sinistro: strumento selezionato (W/L, Sposta, Zoom, Scorri)\n"
+            "Tasto destro trascinato: zoom — clic destro: menu\n"
+            "Tasto centrale: sposta\n"
+            "Doppio clic: ingrandisce/riduce la finestra\n"
+            "↑ ↓ / PagSu PagGiù / Home Fine: scorre le immagini\n"
+            "Tab: finestra successiva\n"
+            "S: attiva/disattiva sincronizzazione\n"
+            "F1–F8: preset di finestra\n\n"
+            "Trascina una serie dall'elenco in una finestra per visualizzarla.\n"
+            "La sincronizzazione collega le finestre con serie sullo stesso piano\n"
+            "(assiale con assiale, ecc.). Clic destro → \"Sincronizza questa finestra\"\n"
+            "per escludere una singola finestra."
+        ))
+
+    # ----------------------------------------------------------- layout
+    def set_layout(self, rows: int, cols: int):
+        self.rows, self.cols = rows, cols
+        self.maximized = None
+        needed = rows * cols
+        while len(self.viewports) < needed:
+            vp = Viewport()
+            vp.activated.connect(self.set_active)
+            vp.sliceChanged.connect(self._on_slice_changed)
+            vp.maximizeRequested.connect(self._toggle_maximize)
+            vp.seriesDropped.connect(self._on_series_dropped)
+            vp.mouse_mode = self._mouse_mode()
+            vp.show_overlay = getattr(self, "_overlay", True)
+            self.viewports.append(vp)
+        for vp in self.viewports:
+            self.grid.removeWidget(vp)
+            vp.hide()
+        for i, vp in enumerate(self.viewports[:needed]):
+            self.grid.addWidget(vp, i // cols, i % cols)
+            vp.show()
+        for r in range(4):
+            self.grid.setRowStretch(r, 1 if r < rows else 0)
+        for c in range(4):
+            self.grid.setColumnStretch(c, 1 if c < cols else 0)
+        for a in self.layout_group.actions() if hasattr(self, "layout_group") else []:
+            a.setChecked(a.text() == f"{rows}×{cols}")
+        if self.active not in self.visible_viewports():
+            self.set_active(self.viewports[0])
+
+    def visible_viewports(self) -> list[Viewport]:
+        if self.maximized is not None:
+            return [self.maximized]
+        return self.viewports[: self.rows * self.cols]
+
+    def _toggle_maximize(self, vp: Viewport):
+        if self.maximized is None:
+            for v in self.visible_viewports():
+                if v is not vp:
+                    v.hide()
+            self.maximized = vp
+        else:
+            self.maximized = None
+            for v in self.viewports[: self.rows * self.cols]:
+                v.show()
+        self.set_active(vp)
+
+    def set_active(self, vp: Viewport):
+        if self.active is vp:
+            return
+        if self.active is not None:
+            self.active.active = False
+            self.active.update()
+        self.active = vp
+        vp.active = True
+        vp.update()
+        if vp.series:
+            self.statusBar().showMessage(vp.series.label())
+
+    def _mouse_mode(self) -> str:
+        return getattr(self, "_mouse", "window")
+
+    def set_mouse_mode(self, mode: str):
+        self._mouse = mode
+        for vp in self.viewports:
+            vp.mouse_mode = mode
+
+    def _toggle_sync(self, on: bool):
+        self.sync.enabled = on
+        if on and self.active is not None:
+            self.sync.propagate(self.active, self.visible_viewports())
+        self.statusBar().showMessage("Sincronizzazione " + ("attiva" if on else "disattivata"), 3000)
+
+    def _toggle_overlay(self, on: bool):
+        self._overlay = on
+        for vp in self.viewports:
+            vp.show_overlay = on
+            vp.update()
+
+    def _invert_active(self):
+        if self.active:
+            self.active.invert = not self.active.invert
+            self.active.update()
+
+    def _on_slice_changed(self, vp: Viewport):
+        self.sync.propagate(vp, self.viewports[: self.rows * self.cols])
+
+    # ---------------------------------------------------------- keyboard
+    def keyPressEvent(self, e):
+        vp = self.active
+        k = e.key()
+        if vp is not None and vp.series is not None:
+            K = Qt.Key
+            moves = {K.Key_Up: -1, K.Key_Down: 1, K.Key_Left: -1, K.Key_Right: 1,
+                     K.Key_PageUp: -10, K.Key_PageDown: 10}
+            if k in moves:
+                vp.scroll(moves[k])
+                return
+            if k == K.Key_Home:
+                vp.set_index(0, user=True)
+                return
+            if k == K.Key_End:
+                vp.set_index(len(vp.series) - 1, user=True)
+                return
+        if k == Qt.Key.Key_Tab:
+            vis = self.visible_viewports()
+            i = vis.index(self.active) if self.active in vis else -1
+            self.set_active(vis[(i + 1) % len(vis)])
+            return
+        super().keyPressEvent(e)
+
+    def focusNextPrevChild(self, next):  # Tab gestito in keyPressEvent
+        return False
+
+    # ----------------------------------------------------------- import
+    def open_folder_dialog(self):
+        path = QFileDialog.getExistingDirectory(self, "Seleziona la cartella con le immagini DICOM")
+        if path:
+            self.import_path(path)
+
+    def import_from_media(self):
+        vols = removable_volumes()
+        if not vols:
+            QMessageBox.information(
+                self, "Nessun supporto",
+                "Non è stato trovato nessun CD/DVD o disco rimovibile.\n"
+                "Inserisci il supporto e attendi qualche secondo, oppure usa \"Apri cartella\".")
+            return
+        if len(vols) == 1:
+            self.import_path(vols[0])
+            return
+        labels = [f"{v}{'  (DICOM)' if looks_like_dicom_media(v) else ''}" for v in vols]
+        choice, ok = QInputDialog.getItem(self, "Importa", "Seleziona il supporto:", labels, 0, False)
+        if ok:
+            self.import_path(vols[labels.index(choice)])
+
+    def _poll_media(self):
+        try:
+            vols = set(removable_volumes())
+        except Exception:
+            return
+        new = vols - self._known_volumes
+        self._known_volumes = vols
+        for v in sorted(new):
+            if v in self._asked_volumes or not looks_like_dicom_media(v):
+                continue
+            self._asked_volumes.add(v)
+            ans = QMessageBox.question(
+                self, "Nuovo supporto rilevato",
+                f"È stato inserito un supporto con immagini DICOM:\n{v}\n\nVuoi importarlo?")
+            if ans == QMessageBox.StandardButton.Yes:
+                self.import_path(v)
+        self._asked_volumes &= vols  # se viene espulso, alla reinserzione richiede di nuovo
+
+    def import_path(self, path: str):
+        job = ImportJob(self, path)
+        self._jobs.append(job)
+        job.start()
+
+    def _import_done(self, studies: list[Study], root: str):
+        if not studies:
+            QMessageBox.warning(self, "Nessuna immagine",
+                                f"Non sono state trovate immagini DICOM in:\n{root}")
+            return
+        known = {s.study_uid: s for s in self.studies}
+        new_series: list[Series] = []
+        for st in studies:
+            if st.study_uid in known:
+                existing = {s.series_uid for s in known[st.study_uid].series}
+                add = [s for s in st.series if s.series_uid not in existing]
+                known[st.study_uid].series.extend(add)
+                new_series += add
+            else:
+                self.studies.append(st)
+                known[st.study_uid] = st
+                new_series += st.series
+        self._refresh_tree()
+        n_img = sum(len(s) for s in new_series)
+        self.statusBar().showMessage(
+            f"Importati {len(studies)} studi, {len(new_series)} serie, {n_img} immagini da {root}")
+        # Riempie le finestre vuote con le prime serie importate
+        empty = [v for v in self.visible_viewports() if v.series is None]
+        for vp, s in zip(empty, [s for s in new_series if len(s) > 1] or new_series):
+            vp.set_series(s)
+        self._start_thumbnails(new_series)
+
+    def _key(self, s: Series) -> str:
+        return f"{s.study_uid}|{s.series_uid}|{s.rows}x{s.columns}"
+
+    def _refresh_tree(self):
+        self.tree.clear()
+        self.series_by_key.clear()
+        self._tree_items: dict[str, QTreeWidgetItem] = {}
+        for st in self.studies:
+            top = QTreeWidgetItem([st.label()])
+            f = top.font(0)
+            f.setBold(True)
+            top.setFont(0, f)
+            top.setFlags(top.flags() & ~Qt.ItemFlag.ItemIsDragEnabled)
+            self.tree.addTopLevelItem(top)
+            for s in st.series:
+                key = self._key(s)
+                self.series_by_key[key] = s
+                it = QTreeWidgetItem([s.label()])
+                it.setData(0, Qt.ItemDataRole.UserRole, key)
+                it.setToolTip(0, f"{s.description}\n{s.rows}×{s.columns}, {len(s)} immagini\n"
+                                 f"Piano: {s.plane.value}")
+                if key in getattr(self, "_thumbs", {}):
+                    it.setIcon(0, self._thumbs[key])
+                top.addChild(it)
+                self._tree_items[key] = it
+            top.setExpanded(True)
+
+    def _start_thumbnails(self, series: list[Series]):
+        self._thumbs = getattr(self, "_thumbs", {})
+        worker = ThumbnailWorker([(self._key(s), s) for s in series])
+        thread = QThread(self)
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.ready.connect(self._thumb_ready)
+        worker.done.connect(thread.quit)
+        thread.finished.connect(thread.deleteLater)
+        self._threads.append(thread)
+        self._worker_refs = getattr(self, "_worker_refs", []) + [worker]
+        thread.start()
+
+    def _thumb_ready(self, key: str, arr: np.ndarray):
+        if arr.ndim == 2:
+            h, w = arr.shape
+            img = QImage(arr.data, w, h, w, QImage.Format.Format_Grayscale8).copy()
+        else:
+            h, w, _ = arr.shape
+            img = QImage(arr.data, w, h, 3 * w, QImage.Format.Format_RGB888).copy()
+        icon = QIcon(QPixmap.fromImage(img))
+        self._thumbs[key] = icon
+        it = getattr(self, "_tree_items", {}).get(key)
+        if it is not None:
+            it.setIcon(0, icon)
+
+    def clear_all(self):
+        self.studies.clear()
+        for vp in self.viewports:
+            vp.set_series(None)
+        self._refresh_tree()
+
+    # ------------------------------------------------------ series → viewport
+    def _tree_double_click(self, item: QTreeWidgetItem, col: int):
+        key = item.data(0, Qt.ItemDataRole.UserRole)
+        if key and self.active is not None:
+            self.active.set_series(self.series_by_key[key])
+            self._align_new(self.active)
+
+    def _on_series_dropped(self, vp: Viewport, key: str):
+        s = self.series_by_key.get(key)
+        if s is not None:
+            vp.set_series(s)
+            self.set_active(vp)
+            self._align_new(vp)
+
+    def _align_new(self, vp: Viewport):
+        """Una serie appena caricata si porta alla posizione delle altre."""
+        if not self.sync.enabled:
+            return
+        for other in self.visible_viewports():
+            if other is not vp and other.linked and other.series is not None:
+                from .sync import same_plane
+
+                if same_plane(other.series, vp.series):
+                    if (other.series.frame_of_reference_uid
+                            and other.series.frame_of_reference_uid == vp.series.frame_of_reference_uid):
+                        other.prev_index = other.index
+                        self.sync.propagate(other, [vp])
+                    return
+
+    # ---------------------------------------------------- drop folder on window
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        for url in e.mimeData().urls():
+            p = url.toLocalFile()
+            if p:
+                self.import_path(p if os.path.isdir(p) else os.path.dirname(p))
+
+    def closeEvent(self, e):
+        for job in list(self._jobs):
+            job.worker.cancel = True
+            job.thread.quit()
+            job.thread.wait(3000)
+        for t in list(self._threads):
+            try:
+                t.quit()
+                t.wait(2000)
+            except RuntimeError:  # già distrutto
+                pass
+        super().closeEvent(e)

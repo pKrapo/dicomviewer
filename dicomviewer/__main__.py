@@ -1,0 +1,64 @@
+import sys
+
+from PySide6.QtWidgets import QApplication
+
+
+def _dark_palette(app):
+    from PySide6.QtGui import QColor, QPalette
+
+    pal = QPalette()
+    R = QPalette.ColorRole
+    for role, color in [
+        (R.Window, "#2b2b2b"), (R.WindowText, "#e6e6e6"), (R.Base, "#1e1e1e"),
+        (R.AlternateBase, "#2b2b2b"), (R.ToolTipBase, "#3c3c3c"), (R.ToolTipText, "#e6e6e6"),
+        (R.Text, "#e6e6e6"), (R.Button, "#353535"), (R.ButtonText, "#e6e6e6"),
+        (R.Highlight, "#d9a400"), (R.HighlightedText, "#000000"), (R.Link, "#ffc400"),
+    ]:
+        pal.setColor(role, QColor(color))
+    app.setPalette(pal)
+
+
+def selftest(folder: str) -> int:
+    """Verifica senza GUI: importa `folder` e decodifica un'immagine per serie."""
+    from dicomviewer.loader import load_studies
+    from dicomviewer.processing import available_filters, load_plugins
+
+    load_plugins()
+    print("Filtri:", [f.name for f in available_filters()])
+    studies = load_studies(folder)
+    ok = True
+    for st in studies:
+        for s in st.series:
+            try:
+                img = s.pixels(len(s) // 2)
+                print(f"OK  {s.label()}  {img.shape}")
+            except Exception as exc:
+                ok = False
+                print(f"ERR {s.label()}: {exc}")
+    return 0 if ok and studies and available_filters() else 1
+
+
+def main() -> int:
+    if len(sys.argv) > 2 and sys.argv[1] == "--selftest":
+        return selftest(sys.argv[2])
+    app = QApplication(sys.argv)
+    app.setApplicationName("DICOM Viewer")
+    app.setOrganizationName("DicomViewer")
+    app.setStyle("Fusion")
+    _dark_palette(app)
+
+    from dicomviewer.mainwindow import MainWindow
+    from dicomviewer.processing import load_plugins
+
+    load_plugins()
+    win = MainWindow()
+    win.show()
+    # Permette: DicomViewer /percorso/cartella
+    for arg in sys.argv[1:]:
+        if not arg.startswith("-"):
+            win.import_path(arg)
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

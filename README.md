@@ -1,0 +1,110 @@
+# DICOM Viewer
+
+Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6).
+
+## Funzioni
+
+- **Importazione da CD/DVD/USB**: il programma controlla ogni 3 secondi i supporti
+  rimovibili; quando viene inserito un CD con immagini DICOM chiede se importarlo.
+  Oppure *File → Importa da CD/DVD/USB* (Ctrl+D).
+- **Importazione da cartella**: *File → Apri cartella* (Ctrl+O), oppure trascinare
+  una cartella sulla finestra. La lettura è ricorsiva e riconosce anche i file
+  senza estensione tipici dei CD (`DICOM/ST000001/SE000001/IM00001`).
+- Immagini compresse (JPEG lossless, JPEG-LS, JPEG 2000, RLE) e multi-frame (Enhanced CT/MR).
+- **Più finestre affiancate**: layout 1×1, 1×2, 2×1, 2×2, 1×3, 2×3, 3×3, 1×4.
+  Trascinare una serie dall'elenco a sinistra in una finestra, oppure doppio clic
+  sulla serie per caricarla nella finestra attiva. Doppio clic su una finestra per
+  ingrandirla.
+- **Scorrimento sincronizzato** (tasto `S`): le finestre con serie *sullo stesso piano*
+  (assiale/assiale, coronale/coronale…) scorrono insieme.
+  - stesso esame (stesso Frame of Reference): sincronizzazione per posizione in mm
+    — funziona anche tra serie con spessori diversi (es. 5 mm e 1.25 mm);
+  - esami diversi (es. confronto con il precedente): sincronizzazione relativa,
+    si allineano manualmente le due serie e poi scorrono insieme;
+  - clic destro → *Sincronizza questa finestra* per escluderne una.
+- Finestra/livello (preset TC F2–F8), zoom, pan, inversione, valore HU sotto il cursore,
+  marcatori di orientamento, miniature delle serie.
+- **Pipeline di elaborazione** pronta per il denoiser (menu *Elaborazione*, vedi sotto).
+
+## Comandi
+
+| Azione | Comando |
+|---|---|
+| Scorrere le immagini | Rotella, ↑/↓, PagSu/PagGiù, Home/Fine |
+| Finestra/livello | Tasto sinistro (strumento "Finestra W/L") |
+| Zoom | Tasto destro trascinato, Ctrl+rotella |
+| Sposta | Tasto centrale |
+| Finestra successiva | Tab |
+| Sincronizzazione on/off | S |
+| Ripristina vista | R |
+
+## Avvio da sorgente
+
+```bash
+python -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\activate
+pip install -r requirements-dev.txt
+python run.py                    # oppure: python run.py /percorso/cartella
+```
+
+Dati di prova: `python scripts/make_test_data.py test_cd` crea un finto CD con
+due esami TC (assiali 5 mm e 1.25 mm, coronale, esame precedente).
+
+Test: `python -m pytest -q tests`
+
+## Creare gli eseguibili per Mac e Windows
+
+Ad ogni push su GitHub la action `.github/workflows/build.yml` compila:
+
+- `DicomViewer-windows-x64.zip` (cartella con `DicomViewer.exe`)
+- `DicomViewer-macos-arm64.dmg` (Apple Silicon) e `DicomViewer-macos-x64.dmg` (Intel)
+
+Si scaricano dalla pagina *Actions* → build → *Artifacts*. Creando un tag `v0.1.0`
+gli stessi file vengono pubblicati in una *Release*.
+
+In locale (su ciascun sistema operativo):
+
+```bash
+pyinstaller packaging/DicomViewer.spec --noconfirm
+```
+
+Nota macOS: l'app non è firmata con un certificato Apple Developer; al primo avvio
+fare clic destro → *Apri*. Per distribuirla ad altri serve firma + notarizzazione.
+
+## Aggiungere il denoiser
+
+Creare `dicomviewer/processing/denoiser.py`:
+
+```python
+from dicomviewer.processing import ImageFilter, register_filter
+
+class Denoiser(ImageFilter):
+    name = "Denoiser"
+
+    def apply(self, image, series, index):
+        # image: array 2D float32 in unità HU (per TC); restituire stesso shape
+        return model(image)
+
+register_filter(Denoiser())
+```
+
+e aggiungere `"denoiser"` a `PLUGIN_MODULES` in `dicomviewer/processing/__init__.py`.
+Comparirà nel menu *Elaborazione* e nel clic destro di ogni finestra; si può quindi
+confrontare in due finestre affiancate e sincronizzate la serie originale e quella
+filtrata.
+
+## Struttura
+
+```
+dicomviewer/
+  loader.py       scansione cartelle/CD, raggruppamento in studi e serie
+  series.py       modello dati, ordinamento slice, decodifica pixel con cache
+  media.py        rilevamento CD/DVD/USB (Windows, macOS, Linux)
+  viewport.py     finestra di visualizzazione
+  sync.py         sincronizzazione dello scorrimento
+  mainwindow.py   finestra principale
+  processing/     filtri (punto di aggancio del denoiser)
+packaging/        spec PyInstaller
+```
+
+> Software non certificato come dispositivo medico: non usare per diagnosi.

@@ -1,0 +1,54 @@
+# -*- mode: python ; coding: utf-8 -*-
+# Build:  pyinstaller packaging/DicomViewer.spec --noconfirm
+import os
+import sys
+
+ROOT = os.path.dirname(SPECPATH)
+sys.path.insert(0, ROOT)
+from PyInstaller.utils.hooks import collect_submodules, collect_dynamic_libs, copy_metadata
+
+hidden = (
+    collect_submodules("dicomviewer")
+    + collect_submodules("pydicom.pixels")
+    + collect_submodules("libjpeg") + collect_submodules("openjpeg") + collect_submodules("rle")
+    + ["pylibjpeg"]
+)
+binaries = collect_dynamic_libs("libjpeg") + collect_dynamic_libs("openjpeg") + collect_dynamic_libs("rle")
+# pylibjpeg trova i plugin tramite entry point: servono i metadati dei pacchetti
+datas = []
+for pkg in ("pylibjpeg", "pylibjpeg-libjpeg", "pylibjpeg-openjpeg", "pylibjpeg-rle", "pydicom"):
+    datas += copy_metadata(pkg)
+
+a = Analysis(
+    [os.path.join(ROOT, "run.py")],
+    pathex=[ROOT],
+    binaries=binaries,
+    datas=datas,
+    hiddenimports=hidden,
+    excludes=["tkinter", "PySide6.QtWebEngineCore", "PySide6.QtWebEngineWidgets",
+              "PySide6.Qt3DCore", "PySide6.QtQuick", "PySide6.QtQml", "PySide6.QtPdf",
+              "PySide6.QtMultimedia", "matplotlib", "PIL", "cryptography", "yaml",
+              "IPython", "pytest"],
+    noarchive=False,
+)
+pyz = PYZ(a.pure)
+exe = EXE(
+    pyz, a.scripts, [],
+    exclude_binaries=True,
+    name="DicomViewer",
+    console=False,
+    icon=None,
+)
+coll = COLLECT(exe, a.binaries, a.datas, name="DicomViewer")
+
+if sys.platform == "darwin":
+    app = BUNDLE(
+        coll,
+        name="DicomViewer.app",
+        bundle_identifier="com.dicomviewer.app",
+        info_plist={
+            "CFBundleShortVersionString": "0.1.0",
+            "NSHighResolutionCapable": True,
+            "NSRemovableVolumesUsageDescription": "Per importare immagini DICOM da CD/DVD e chiavette USB.",
+        },
+    )
