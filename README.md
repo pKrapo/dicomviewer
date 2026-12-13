@@ -14,7 +14,9 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
 - **Rimozione dall'elenco**: clic destro su una serie o uno studio → *Rimuovi…*, oppure
   tasto Canc/Backspace (più elementi con Cmd/Ctrl o Maiusc + clic). I file su disco/CD non
   vengono cancellati; le finestre e le schede MPR che li mostravano vengono chiuse.
-- **Più finestre affiancate**: layout 1×1, 1×2, 2×1, 2×2, 1×3, 2×3, 3×3, 1×4.
+- **Più finestre affiancate**: qualsiasi layout da 1×1 a 4×4 (righe × colonne: 1×3, 1×4,
+  2×3, 3×4, 4×4…). Pulsante *Layout* nella barra: si apre una griglia e si sceglie
+  passando col mouse; oppure menu *Visualizza → Layout*.
   Trascinare una serie dall'elenco a sinistra in una finestra, oppure doppio clic
   sulla serie per caricarla nella finestra attiva. Doppio clic su una finestra per
   ingrandirla.
@@ -48,7 +50,8 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
   vista ruotata/specchiata mantengono quell'orientamento.
 - **Nuove serie dall'MPR** (*Crea serie…* nella barra MPR o clic destro su una vista): piano
   della vista (anche obliquo), estensione (tutto il volume o un intervallo attorno al
-  mirino), distanza fra le immagini, spessore con media/MIP/MinIP, dimensione pixel.
+  mirino), **FOV** (automatico = tutto il volume, oppure larghezza × altezza in mm
+  centrato sul mirino, con opzione quadrato), distanza fra le immagini, spessore con media/MIP/MinIP, dimensione pixel.
   Mentre la finestra *Crea serie* è aperta, le viste MPR mostrano l'**anteprima del volume**:
   una linea per ogni immagine prevista e il riquadro dell'area, aggiornati dal vivo se si
   cambiano i parametri o si sposta/ruota il mirino.
@@ -63,6 +66,12 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
   finestra scelta, oppure NumPy `.npy` con i valori originali (HU) + metadati JSON, comodo
   per il denoiser. *Salva immagine corrente…* (Ctrl+S) salva la singola immagine, pulita o
   con le scritte.
+- **Scritte informative** (nome, esame, serie, W/L…): menu *Visualizza → Dimensione
+  scritte* (piccole, medie, grandi, molto grandi), `Ctrl` `+` / `Ctrl` `-` per
+  ingrandire/rimpicciolire, `O` per nasconderle del tutto. Le scelte vengono ricordate.
+- **Valori della finestra scrivibili**: clic sulla scritta `W … L …` (in basso a sinistra),
+  oppure `Maiusc+W` o clic destro → *Finestra → Scrivi i valori…*: si inseriscono
+  livello e ampiezza esatti. Funziona anche nell'MPR.
 - Finestra/livello (preset TC F2–F8), zoom, pan, inversione, valore HU sotto il cursore,
   marcatori di orientamento, miniature delle serie.
 - **Pipeline di elaborazione** pronta per il denoiser (menu *Elaborazione*, vedi sotto).

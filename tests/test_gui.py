@@ -119,3 +119,66 @@ def test_series_dialog_zero_and_enter(win):
     assert dlg.plan().slab == 0.0
     dlg.reject()
     assert m.preview is None
+
+
+def test_layouts_up_to_4x4(win):
+    from dicomviewer.mainwindow import LAYOUTS
+
+    assert (1, 3) in LAYOUTS and (1, 4) in LAYOUTS and (4, 4) in LAYOUTS
+    assert len(LAYOUTS) == 16
+    win.set_layout(4, 4)
+    assert len(win.visible_viewports()) == 16
+    assert all(v.isVisible() for v in win.visible_viewports())
+    assert win.layout_button.text().startswith("Layout 4×4")
+    win.layout_picker.chosen.emit(1, 3)
+    assert (win.rows, win.cols) == (1, 3)
+    assert sum(v.isVisible() for v in win.viewports) == 3
+
+
+def test_click_on_window_values(win, monkeypatch):
+    import dicomviewer.widgets as widgets
+
+    vp = win.viewports[0]
+    vp.set_series([s for s in win.series_by_key.values() if s.description == "Torace 5mm"][0])
+    vp.grab()
+    assert not vp._wl_rect.isEmpty()
+    monkeypatch.setattr(widgets, "ask_window", lambda *a, **k: (-600.0, 1500.0))
+    QTest.mouseClick(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     vp._wl_rect.center().toPoint())
+    assert (vp.center, vp.width_) == (-600.0, 1500.0)
+
+
+def test_overlay_size_and_hide(win):
+    from dicomviewer.viewport import OVERLAY_STYLE
+
+    vp = win.viewports[0]
+    vp.set_series(list(win.series_by_key.values())[0])
+    vp.grab()
+    h_small = (win.set_overlay_size(9), vp.grab(), vp._wl_rect.height())[2]
+    h_big = (win.set_overlay_size(16), vp.grab(), vp._wl_rect.height())[2]
+    assert OVERLAY_STYLE["size"] == 16 and h_big > h_small
+    win.a_ovl.setChecked(False)
+    assert not vp.show_overlay
+    win.a_ovl.setChecked(True)
+    win.set_overlay_size(11)
+
+
+def test_series_dialog_fov(win):
+    s = [x for x in win.series_by_key.values() if x.description == "Torace 1.25mm"][0]
+    win.open_mpr(s)
+    wait_for(lambda: win.current_mpr() is not None)
+    m = win.current_mpr()
+    win.create_mpr_series(m)
+    dlg = m._series_dialog
+    auto = dlg.plan()
+    dlg.fov_custom.setChecked(True)
+    dlg.range_part.setChecked(True)  # le due scelte devono restare indipendenti
+    assert dlg.fov_custom.isChecked()
+    dlg.fov_square.setChecked(True)
+    dlg.fov_w.setValue(100)  # quadrato: anche l'altezza diventa 100
+    assert dlg.fov_h.value() == 100
+    p = dlg.plan()
+    assert (p.width * p.pixel, p.height * p.pixel) == pytest.approx((100, 100), abs=1)
+    assert m.preview.width == p.width  # l'anteprima mostra il nuovo FOV
+    assert p.width < auto.width
+    dlg.reject()

@@ -5,7 +5,8 @@ import os
 from typing import Optional
 
 import numpy as np
-from PySide6.QtCore import QMimeData, QObject, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QSettings, QMimeData, QObject, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtWidgets import QWidgetAction
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QDrag, QIcon, QImage, QKeySequence,
                            QPixmap)
 from PySide6.QtWidgets import (
@@ -27,9 +28,10 @@ from .geometry import are_parallel, nearest_slice, reference_line, same_frame
 from .mpr import MPRWidget
 from .sync import SyncManager
 from .volume import VolumeError, build_volume
-from .viewport import SERIES_MIME, WINDOW_PRESETS, Viewport
+from .widgets import LayoutPicker
+from .viewport import OVERLAY_SIZES, OVERLAY_STYLE, SERIES_MIME, WINDOW_PRESETS, Viewport
 
-LAYOUTS = [(1, 1), (1, 2), (2, 1), (2, 2), (1, 3), (2, 3), (3, 3), (1, 4)]
+LAYOUTS = [(r, c) for r in range(1, 5) for c in range(1, 5)]  # da 1×1 a 4×4
 
 
 # --------------------------------------------------------------- workers
@@ -275,6 +277,8 @@ class MainWindow(QMainWindow):
 
         self._build_actions()
         self.set_layout(1, 2)
+        if QSettings().value("overlay/show", True) in (False, "false"):
+            self.a_ovl.setChecked(False)
         self.statusBar().showMessage("Apri una cartella o inserisci un CD con immagini DICOM.")
 
         # Controllo periodico dei supporti rimovibili (CD/DVD/USB)
@@ -314,17 +318,32 @@ class MainWindow(QMainWindow):
 
         view_menu = self.menuBar().addMenu("&Visualizza")
         lay_menu = view_menu.addMenu("Layout")
-        tb.addWidget(QLabel(" Layout: "))
         group = QActionGroup(self)
         for r, c in LAYOUTS:
+            if c == 1 and r > 1:
+                lay_menu.addSeparator()
             a = QAction(f"{r}×{c}", self, checkable=True)
             a.setChecked((r, c) == (self.rows, self.cols))
             a.triggered.connect(lambda _=False, r=r, c=c: self.set_layout(r, c))
             group.addAction(a)
             lay_menu.addAction(a)
-            if (r, c) in [(1, 1), (1, 2), (2, 2), (2, 3)]:
-                tb.addAction(a)
         self.layout_group = group
+        # pulsante con griglia 4×4 (come nei PACS)
+        self.layout_button = QToolButton()
+        self.layout_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        picker_menu = QMenu(self.layout_button)
+        self.layout_picker = LayoutPicker()
+        wa = QWidgetAction(picker_menu)
+        wa.setDefaultWidget(self.layout_picker)
+        picker_menu.addAction(wa)
+        self.layout_picker.chosen.connect(lambda r, c: (picker_menu.close(), self.set_layout(r, c)))
+        self.layout_button.setMenu(picker_menu)
+        self.layout_button.setToolTip("Scegli quante finestre affiancare (fino a 4×4)")
+        tb.addWidget(self.layout_button)
+        for r, c in [(1, 1), (1, 2), (2, 2)]:  # scorciatoie rapide
+            a = QAction(f"{r}×{c}", self)
+            a.triggered.connect(lambda _=False, r=r, c=c: self.set_layout(r, c))
+            tb.addAction(a)
         tb.addSeparator()
 
         tb.addWidget(QLabel(" Mouse: "))
@@ -378,6 +397,24 @@ class MainWindow(QMainWindow):
             tb.addAction(a)
             view_menu.addAction(a)
         view_menu.addAction(a_ovl)
+        self.a_ovl = a_ovl
+        size_menu = view_menu.addMenu("Dimensione scritte")
+        size_group = QActionGroup(self)
+        saved = int(QSettings().value("overlay/size", OVERLAY_STYLE["size"]))
+        OVERLAY_STYLE["size"] = saved
+        for name, pt in OVERLAY_SIZES.items():
+            a = QAction(f"{name} ({pt} pt)", self, checkable=True, checked=pt == saved)
+            a.triggered.connect(lambda _=False, pt=pt: self.set_overlay_size(pt))
+            size_group.addAction(a)
+            size_menu.addAction(a)
+        size_menu.addSeparator()
+        a_bigger = QAction("Più grandi", self, shortcut="Ctrl++")
+        a_bigger.triggered.connect(lambda: self.set_overlay_size(OVERLAY_STYLE["size"] + 1))
+        a_smaller = QAction("Più piccole", self, shortcut="Ctrl+-")
+        a_smaller.triggered.connect(lambda: self.set_overlay_size(OVERLAY_STYLE["size"] - 1))
+        size_menu.addAction(a_bigger)
+        size_menu.addAction(a_smaller)
+        self.size_group = size_group
         orient_menu = self.menuBar().addMenu("&Orientamento")
         for key, label, sc in [("cw", "Ruota 90° in senso orario", "]"),
                                ("ccw", "Ruota 90° in senso antiorario", "["),
@@ -406,13 +443,17 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.series_dock.toggleViewAction())
 
         wl_menu = self.menuBar().addMenu("&Finestra")
+        a_wl = QAction("Scrivi i valori della finestra…", self, shortcut="Shift+W")
+        a_wl.triggered.connect(self._edit_window_values)
+        wl_menu.addAction(a_wl)
+        wl_menu.addSeparator()
         for i, (name, (c, w)) in enumerate(WINDOW_PRESETS.items(), 1):
             a = QAction(f"{name}  (L {c} / W {w})", self, shortcut=f"F{i + 1}")
             a.triggered.connect(lambda _=False, c=c, w=w: self._apply_window(c, w))
             wl_menu.addAction(a)
         a_def = QAction("Predefinita", self, shortcut="F1")
         a_def.triggered.connect(lambda: self._apply_window(None, None))
-        wl_menu.insertAction(wl_menu.actions()[0], a_def)
+        wl_menu.insertAction(wl_menu.actions()[2], a_def)
 
         self.proc_menu = self.menuBar().addMenu("&Elaborazione")
         self._rebuild_processing_menu()
@@ -450,7 +491,8 @@ class MainWindow(QMainWindow):
             "] / [: ruota 90° orario/antiorario — H / V: specchia dx-sx / su-giù\n"
             "T: strumento Ruota (rotazione libera col mouse) — Maiusc+R: ripristina orientamento\n"
             "M: MPR della serie nella finestra attiva\n"
-            "F1–F8: preset di finestra\n\n"
+            "F1–F8: preset di finestra — clic sui valori W/L (o Maiusc+W) per scriverli\n"
+            "Ctrl + / Ctrl −: scritte più grandi/piccole — O: mostra/nasconde le scritte\n\n"
             "Trascina una serie dall'elenco in una finestra per visualizzarla.\n"
             "La sincronizzazione collega le finestre con serie sullo stesso piano\n"
             "(assiale con assiale, ecc.). Clic destro → \"Sincronizza questa finestra\"\n"
@@ -492,6 +534,9 @@ class MainWindow(QMainWindow):
             self.grid.setColumnStretch(c, 1 if c < cols else 0)
         for a in self.layout_group.actions() if hasattr(self, "layout_group") else []:
             a.setChecked(a.text() == f"{rows}×{cols}")
+        if hasattr(self, "layout_button"):
+            self.layout_button.setText(f"Layout {rows}×{cols} ▾")
+            self.layout_picker.current = (rows, cols)
         if self.active not in self.visible_viewports():
             self.set_active(self.viewports[0])
         self.update_references()
@@ -584,9 +629,32 @@ class MainWindow(QMainWindow):
 
     def _toggle_overlay(self, on: bool):
         self._overlay = on
+        QSettings().setValue("overlay/show", on)
         for vp in self.viewports:
             vp.show_overlay = on
             vp.update()
+        for m in self._mpr_widgets():
+            m.show_overlay = on
+            m.update_views()
+
+    def set_overlay_size(self, pt: int):
+        pt = int(max(7, min(28, pt)))
+        OVERLAY_STYLE["size"] = pt
+        QSettings().setValue("overlay/size", pt)
+        for a in self.size_group.actions():
+            a.setChecked(a.text().endswith(f"({pt} pt)"))
+        for vp in self.viewports:
+            vp.update()
+        for m in self._mpr_widgets():
+            m.update_views()
+        self.statusBar().showMessage(f"Dimensione scritte: {pt} pt", 2000)
+
+    def _edit_window_values(self):
+        m = self.current_mpr()
+        if m is not None:
+            m.edit_window_values()
+        elif self.active is not None and self.active.series is not None:
+            self.active.edit_window_values()
 
     def _invert_active(self):
         m = self.current_mpr()
@@ -711,6 +779,7 @@ class MainWindow(QMainWindow):
         w.createSeriesRequested.connect(lambda w=w: self.create_mpr_series(w))
         w.saveImageRequested.connect(self.save_mpr_image)
         w.mouse_mode = self._mpr_mouse_mode(self._mouse_mode())
+        w.show_overlay = getattr(self, "_overlay", True)
         title = f"MPR · {vol.series.series_number} {vol.series.description}"[:40]
         i = self.tabs.addTab(w, title)
         self.tabs.setCurrentIndex(i)

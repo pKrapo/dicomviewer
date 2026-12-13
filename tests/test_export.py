@@ -101,3 +101,18 @@ def test_export_numpy_and_dicom(studies, tmp_path):
     folder = export_series(s, str(tmp_path), "DICOM")
     assert len(os.listdir(folder)) == len(s)
     assert len(load_studies(folder)[0].series[0]) == len(s)
+
+
+def test_custom_fov_centered_on_crosshair(volume):
+    st = MPRState(volume)
+    u, v = st.axes[COR]
+    center = st.center + np.array([30.0, 0, 10.0])  # mirino spostato
+    plan = plan_mpr_series(volume, u, v, center, spacing=10, fov=(120, 80), pixel=1.0)
+    assert (plan.width, plan.height) == (120, 80)
+    # il centro dell'immagine coincide con la proiezione del mirino
+    mid = plan.corner(0) + (plan.width - 1) / 2 * plan.pixel * plan.u \
+        + (plan.height - 1) / 2 * plan.pixel * plan.v
+    assert np.dot(mid, u) == pytest.approx(np.dot(center, u))
+    assert np.dot(mid, v) == pytest.approx(np.dot(center, v))
+    with pytest.raises(ValueError):
+        plan_mpr_series(volume, u, v, center, spacing=10, fov=(5000, 5000), pixel=0.5)

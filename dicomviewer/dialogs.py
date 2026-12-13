@@ -8,7 +8,7 @@ from typing import Optional
 import numpy as np
 from PySide6.QtCore import QSettings, QStandardPaths
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+from PySide6.QtWidgets import (QAbstractSpinBox, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QRadioButton, QVBoxLayout, QWidget)
 
@@ -98,6 +98,10 @@ class MPRSeriesDialog(QDialog):
         self.range_all = QRadioButton("Tutto il volume")
         self.range_part = QRadioButton("Intervallo attorno al mirino:")
         self.range_all.setChecked(True)
+        # ogni coppia di scelte nel proprio gruppo (altrimenti Qt le rende esclusive fra loro)
+        self._range_group = QButtonGroup(self)
+        self._range_group.addButton(self.range_all)
+        self._range_group.addButton(self.range_part)
         self.r_from = _spin(-50, -2000, 0, 5)
         self.r_to = _spin(50, 0, 2000, 5)
         rl = QHBoxLayout()
@@ -141,6 +145,34 @@ class MPRSeriesDialog(QDialog):
                       "Invio conferma il valore; per creare la serie usa \"Crea serie\".")
         hint.setStyleSheet("color:#999;")
         hint.setWordWrap(True)
+        # FOV: automatico (tutto il volume) o personalizzato, centrato sul mirino
+        self.fov_auto = QRadioButton("Automatico")
+        self.fov_custom = QRadioButton("Personalizzato, centrato sul mirino:")
+        self.fov_auto.setChecked(True)
+        self._fov_group = QButtonGroup(self)
+        self._fov_group.addButton(self.fov_auto)
+        self._fov_group.addButton(self.fov_custom)
+        self.fov_w = _spin(250, 10, 1000, 10, decimals=0)
+        self.fov_h = _spin(250, 10, 1000, 10, decimals=0)
+        self.fov_square = QCheckBox("quadrato")
+        self.fov_square.setChecked(True)
+        fl = QHBoxLayout()
+        fl.addWidget(self.fov_custom)
+        fl.addWidget(self.fov_w)
+        fl.addWidget(QLabel("×"))
+        fl.addWidget(self.fov_h)
+        fl.addWidget(self.fov_square)
+        fl.addStretch(1)
+        fbox = QVBoxLayout()
+        fbox.addWidget(self.fov_auto)
+        fbox.addLayout(fl)
+        form.addRow("FOV:", fbox)
+        self.fov_w.valueChanged.connect(lambda v: self.fov_square.isChecked()
+                                        and self.fov_h.setValue(v))
+        self.fov_h.valueChanged.connect(lambda v: self.fov_square.isChecked()
+                                        and self.fov_w.setValue(v))
+        self.fov_square.toggled.connect(lambda on: on and self.fov_h.setValue(self.fov_w.value()))
+        self._fov_initialized = False
         self.desc = QLineEdit()
         self.desc.textEdited.connect(lambda _: setattr(self, "_auto_desc", False))
         form.addRow("Descrizione serie:", self.desc)
@@ -193,6 +225,9 @@ class MPRSeriesDialog(QDialog):
         for w in (self.plane, self.mode):
             w.currentIndexChanged.connect(self._update)
         self.range_all.toggled.connect(self._update)
+        self.fov_auto.toggled.connect(self._fov_mode_changed)
+        for w in (self.fov_w, self.fov_h):
+            w.valueChanged.connect(self._update)
         mpr.geometryChanged.connect(self._geometry_changed)
         self.setWindowTitle("Crea serie dall'MPR — l'anteprima è visibile nelle viste")
         self._update()
@@ -211,6 +246,23 @@ class MPRSeriesDialog(QDialog):
             return
         super().keyPressEvent(e)
 
+    def _fov_mode_changed(self):
+        custom = self.fov_custom.isChecked()
+        if custom and not self._fov_initialized:
+            # parte dalla dimensione attuale (automatica), arrotondata ai 10 mm
+            try:
+                p = self._plan(fov=None)
+                w = math.ceil(p.width * p.pixel / 10) * 10
+                h = math.ceil(p.height * p.pixel / 10) * 10
+                self.fov_square.setChecked(False)
+                self.fov_w.setValue(w)
+                self.fov_h.setValue(h)
+                self.fov_square.setChecked(abs(w - h) < 1)
+            except ValueError:
+                pass
+            self._fov_initialized = True
+        self._update()
+
     def _thin(self) -> bool:
         return self.thick.value() <= self.min_thick + 1e-6
 
@@ -228,6 +280,10 @@ class MPRSeriesDialog(QDialog):
         super().done(r)
 
     def plan(self):
+        fov = (self.fov_w.value(), self.fov_h.value()) if self.fov_custom.isChecked() else None
+        return self._plan(fov)
+
+    def _plan(self, fov):
         k = self.plane.currentIndex()
         u, v = self.mpr.state.axes[k]
         part = self.range_part.isChecked()
@@ -237,12 +293,15 @@ class MPRSeriesDialog(QDialog):
             self.mpr.volume, np.array(u), np.array(v), self.mpr.state.center,
             self.spacing.value(), self.r_from.value() if part else None,
             self.r_to.value() if part else None,
-            slab, mode, self.pixel.value(), self.desc.text().strip())
+            slab, mode, self.pixel.value(), self.desc.text().strip(), fov)
 
     def _update(self):
         part = self.range_part.isChecked()
         self.r_from.setEnabled(part)
         self.r_to.setEnabled(part)
+        custom = self.fov_custom.isChecked()
+        for w in (self.fov_w, self.fov_h, self.fov_square):
+            w.setEnabled(custom)
         k = self.plane.currentIndex()
         if self._auto_desc:
             tilt = self.mpr.state.tilt(k)
@@ -252,7 +311,9 @@ class MPRSeriesDialog(QDialog):
             self.desc.setText(f"{kind} {name} {t:g}mm")
         try:
             p = self.plan()
-            self.info.setText(f"Verranno create {len(p)} immagini da {p.width}×{p.height} pixel")
+            self.info.setText(
+                f"Verranno create {len(p)} immagini da {p.width}×{p.height} pixel "
+                f"(FOV {p.width * p.pixel:.0f}×{p.height * p.pixel:.0f} mm)")
             self.ok_button.setEnabled(True)
             self.mpr.set_preview(p)
         except ValueError as exc:
@@ -297,6 +358,9 @@ class ExportDialog(QDialog):
         self.win_current.setChecked(window is not None)
         self.win_default.setChecked(window is None)
         self.win_current.setEnabled(window is not None)
+        self._win_group = QButtonGroup(self)
+        self._win_group.addButton(self.win_current)
+        self._win_group.addButton(self.win_default)
         wl = QVBoxLayout()
         wl.addWidget(self.win_current)
         wl.addWidget(self.win_default)

@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QAction, QColor, QFont, QImage, QPainter, QPainterPath, QPen,
                            QPolygonF, QTransform)
 from PySide6.QtWidgets import QInputDialog, QMenu, QWidget
@@ -24,6 +24,46 @@ WINDOW_PRESETS = {
     "Encefalo": (40, 80),
     "Stroke": (35, 40),
 }
+
+
+# Dimensione delle scritte informative (punti); modificabile da Visualizza → Dimensione scritte
+OVERLAY_STYLE = {"size": 11}
+OVERLAY_SIZES = {"Piccole": 9, "Medie": 11, "Grandi": 13, "Molto grandi": 16}
+
+
+def overlay_font(bold: bool = False) -> QFont:
+    f = QFont()
+    f.setPointSize(OVERLAY_STYLE["size"])
+    f.setBold(bold)
+    return f
+
+
+def draw_letters(p: QPainter, w: int, h: int, right: np.ndarray, down: np.ndarray,
+                 top_margin: float = 0) -> None:
+    """Lettere anatomiche ai quattro lati, dimensionate in base al font."""
+    p.setFont(overlay_font(True))
+    fm = p.fontMetrics()
+    bw, bh = fm.horizontalAdvance("WWW") + 4, fm.height() + 2
+    A = Qt.AlignmentFlag
+    p.setPen(QColor(255, 210, 90))
+    p.drawText(QRectF(2, h / 2 - bh / 2, bw, bh), A.AlignLeft | A.AlignVCenter,
+               _orientation_letter(-right))
+    p.drawText(QRectF(w - bw - 2, h / 2 - bh / 2, bw, bh), A.AlignRight | A.AlignVCenter,
+               _orientation_letter(right))
+    p.drawText(QRectF(w / 2 - bw / 2, top_margin + 4, bw, bh), A.AlignCenter,
+               _orientation_letter(-down))
+    p.drawText(QRectF(w / 2 - bw / 2, h - bh - 4, bw, bh), A.AlignCenter,
+               _orientation_letter(down))
+
+
+def draw_block(p: QPainter, rect, align, lines: list[str]) -> QRectF:
+    """Disegna un blocco di righe e restituisce il rettangolo della prima riga."""
+    text = "\n".join(x for x in lines if x)
+    if not text:
+        return QRectF()
+    br = QRectF(p.boundingRect(QRectF(rect), align, text))
+    p.drawText(QRectF(rect), align, text)
+    return QRectF(br.left(), br.top(), br.width(), p.fontMetrics().height())
 
 
 def _orientation_letter(v: np.ndarray) -> str:
@@ -104,6 +144,7 @@ class Viewport(QWidget):
         self._qimage: Optional[QImage] = None
         self._qimage_buf = None
         self._pixel_value: Optional[str] = None
+        self._wl_rect = QRectF()
         # Linee di riferimento: lista di ((x0, y0), (x1, y1), QColor, etichetta) in pixel immagine
         self.ref_lines: list = []
         self.show_ref_lines = True
@@ -140,6 +181,16 @@ class Viewport(QWidget):
 
     def scroll(self, delta: int) -> None:
         self.set_index(self.index + delta, user=True)
+
+    def edit_window_values(self, at=None) -> None:
+        from .widgets import ask_window
+
+        unit = "HU" if self.series is not None and self.series.modality == "CT" else ""
+        if at is not None:
+            at = at - QPoint(260, 150)
+        res = ask_window(self, self.center, self.width_, unit, at)
+        if res is not None:
+            self.set_window(*res)
 
     def set_window(self, center: float, width: float) -> None:
         self.center, self.width_ = center, max(1.0, width)
@@ -349,8 +400,7 @@ class Viewport(QWidget):
         s = self.series
         if s is None:
             return
-        font = QFont()
-        font.setPointSize(9)
+        font = overlay_font()
         p.setFont(font)
         m = 6
         r = self.rect().adjusted(m, m, -m, -m)
@@ -366,6 +416,7 @@ class Viewport(QWidget):
         if self._pixel_value:
             bl.append(self._pixel_value)
         br = [f"W: {self.width_:.0f}  L: {self.center:.0f}", f"Zoom: {self.zoom:.2f}x"]
+        self._br_has_wl = True
         if self.has_orientation():
             parts = []
             if self.rotation % 360:
@@ -380,15 +431,12 @@ class Viewport(QWidget):
         link_txt = "Sync ●" if self.linked else "Sync ○"
         br.append(link_txt)
 
-        def block(lines, align):
-            text = "\n".join(x for x in lines if x)
-            p.drawText(r, align, text)
-
         A = Qt.AlignmentFlag
-        block(tl, A.AlignTop | A.AlignLeft)
-        block(tr, A.AlignTop | A.AlignRight)
-        block(bl, A.AlignBottom | A.AlignLeft)
-        block(br, A.AlignBottom | A.AlignRight)
+        draw_block(p, r, A.AlignTop | A.AlignLeft, tl)
+        draw_block(p, r, A.AlignTop | A.AlignRight, tr)
+        draw_block(p, r, A.AlignBottom | A.AlignLeft, bl)
+        # il valore della finestra è cliccabile: si può scrivere il valore desiderato
+        self._wl_rect = draw_block(p, r, A.AlignBottom | A.AlignRight, br).adjusted(-4, -2, 4, 2)
 
         ori = s.orientation
         if ori is not None:
@@ -400,15 +448,8 @@ class Viewport(QWidget):
                 return cx * row + cy * col
 
             right, down = patient_dir(1, 0), patient_dir(0, 1)
-            p.setPen(QColor(255, 210, 90))
-            f2 = QFont(font)
-            f2.setBold(True)
-            p.setFont(f2)
-            w, h = self.width(), self.height()
-            p.drawText(QRectF(0, h / 2 - 10, 26, 20), A.AlignCenter, _orientation_letter(-right))
-            p.drawText(QRectF(w - 26, h / 2 - 10, 26, 20), A.AlignCenter, _orientation_letter(right))
-            p.drawText(QRectF(w / 2 - 20, m + 14, 40, 18), A.AlignCenter, _orientation_letter(-down))
-            p.drawText(QRectF(w / 2 - 20, h - m - 32, 40, 18), A.AlignCenter, _orientation_letter(down))
+            # la lettera in alto va sotto le scritte se si sovrappongono
+            draw_letters(p, self.width(), self.height(), right, down, 0)
 
         # Barra di scorrimento verticale
         if len(s) > 1:
@@ -432,6 +473,11 @@ class Viewport(QWidget):
         if e.button() == Qt.MouseButton.RightButton:
             self._drag_start = None  # tasto destro: solo menu contestuale
             return
+        if (e.button() == Qt.MouseButton.LeftButton and self.show_overlay and self.series
+                is not None and self._wl_rect.contains(e.position())):
+            self._drag_start = None
+            self.edit_window_values(e.globalPosition().toPoint())
+            return
         if e.button() == Qt.MouseButton.LeftButton and (
                 self.mouse_mode == "locate" or e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
             self._drag_button = "locate"
@@ -440,6 +486,10 @@ class Viewport(QWidget):
     def mouseMoveEvent(self, e):
         self._update_pixel_value(e.position())
         if self._drag_start is None:
+            over = self.show_overlay and self._wl_rect.contains(e.position())
+            self.setCursor(Qt.CursorShape.PointingHandCursor if over
+                           else Qt.CursorShape.ArrowCursor)
+            self.setToolTip("Clic per scrivere i valori della finestra" if over else "")
             return
         d = e.position() - self._drag_start
         c0, w0, z0, pan0, idx0 = self._drag_state
@@ -534,6 +584,7 @@ class Viewport(QWidget):
         omenu = menu.addMenu("Orientamento")
         add_orientation_actions(omenu, self)
         wmenu = menu.addMenu("Finestra")
+        wmenu.addAction("Scrivi i valori…", lambda: self.edit_window_values())
         wmenu.addAction("Predefinita", lambda: self.set_window(*self.series.default_window())
                         if self.series else None)
         for name, (c, w) in WINDOW_PRESETS.items():

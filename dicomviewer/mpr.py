@@ -22,7 +22,8 @@ from PySide6.QtGui import QAction, QColor, QFont, QImage, QPainter, QPen, QPolyg
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QLabel,
                                QMenu, QToolBar, QVBoxLayout, QWidget)
 
-from .viewport import WINDOW_PRESETS, _orientation_letter, add_orientation_actions
+from .viewport import (WINDOW_PRESETS, _orientation_letter, add_orientation_actions,
+                       draw_block, draw_letters, overlay_font)
 from .volume import Volume
 
 AX, COR, SAG = 0, 1, 2
@@ -162,6 +163,7 @@ class MPRView(QWidget):
         self._buf = None
         self._drag = None
         self._value: Optional[str] = None
+        self._wl_rect = QRectF()
 
     # ------------------------------------------------------------- geometry
     @property
@@ -351,36 +353,30 @@ class MPRView(QWidget):
 
     def _draw_overlay(self, p: QPainter):
         c = self.ctrl
-        f = QFont()
-        f.setPointSize(9)
-        p.setFont(f)
         r = self.rect().adjusted(8, 6, -8, -6)
         A = Qt.AlignmentFlag
+        # il nome del piano resta sempre visibile (colore della vista)
+        p.setFont(overlay_font(True))
         p.setPen(COLORS[self.k])
-        fb = QFont(f)
-        fb.setBold(True)
-        p.setFont(fb)
         p.drawText(r, A.AlignTop | A.AlignLeft, self.st.plane_name(self.k))
-        p.setFont(f)
+        self._wl_rect = QRectF()
+        if not c.show_overlay:
+            return
+        p.setFont(overlay_font())
         p.setPen(QColor(230, 230, 230))
         s = c.volume.series
-        p.drawText(r, A.AlignTop | A.AlignRight, f"{s.patient_name}\n{s.description}")
+        draw_block(p, r, A.AlignTop | A.AlignRight, [s.patient_name, s.description])
         bl = []
         if c.slab > 0:
             bl.append(f"Slab {c.slab:g} mm  {dict(avg='Media', mip='MIP', minip='MinIP')[c.mode]}")
         if self._value:
             bl.append(self._value)
-        p.drawText(r, A.AlignBottom | A.AlignLeft, "\n".join(bl))
-        p.drawText(r, A.AlignBottom | A.AlignRight,
-                   f"W: {c.wl_width:.0f}  L: {c.wl_center:.0f}\nZoom: {self.zoom:.2f}x")
+        draw_block(p, r, A.AlignBottom | A.AlignLeft, bl)
+        self._wl_rect = draw_block(p, r, A.AlignBottom | A.AlignRight,
+                                   [f"W: {c.wl_width:.0f}  L: {c.wl_center:.0f}",
+                                    f"Zoom: {self.zoom:.2f}x"]).adjusted(-4, -2, 4, 2)
         u, v = self.st.axes[self.k]
-        p.setPen(QColor(255, 210, 90))
-        p.setFont(fb)
-        w, h = self.width(), self.height()
-        p.drawText(QRectF(0, h / 2 - 10, 26, 20), A.AlignCenter, _orientation_letter(-u))
-        p.drawText(QRectF(w - 26, h / 2 - 10, 26, 20), A.AlignCenter, _orientation_letter(u))
-        p.drawText(QRectF(w / 2 - 20, 22, 40, 18), A.AlignCenter, _orientation_letter(-v))
-        p.drawText(QRectF(w / 2 - 20, h - 40, 40, 18), A.AlignCenter, _orientation_letter(v))
+        draw_letters(p, self.width(), self.height(), u, v, 0)
 
     # --------------------------------------------------------------- mouse
     def _hit(self, pos: QPointF) -> tuple[str, Optional[int]]:
@@ -408,6 +404,10 @@ class MPRView(QWidget):
         if e.button() == Qt.MouseButton.RightButton:
             self._drag = None  # tasto destro: solo menu contestuale
             return
+        if e.button() == Qt.MouseButton.LeftButton and self._wl_rect.contains(pos):
+            self._drag = None
+            self.ctrl.edit_window_values(e.globalPosition().toPoint())
+            return
         hit, j = self._hit(pos) if e.button() == Qt.MouseButton.LeftButton else ("none", None)
         mode = hit if hit != "none" else {
             Qt.MouseButton.MiddleButton: "pan"
@@ -427,6 +427,11 @@ class MPRView(QWidget):
     def mouseMoveEvent(self, e):
         pos = e.position()
         if self._drag is None:
+            if self._wl_rect.contains(pos):
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.setToolTip("Clic per scrivere i valori della finestra")
+                return
+            self.setToolTip("")
             hit, _ = self._hit(pos)
             self.setCursor({"center": Qt.CursorShape.SizeAllCursor,
                             "rotate": Qt.CursorShape.CrossCursor,
@@ -516,6 +521,7 @@ class MPRView(QWidget):
         menu.addAction("Salva immagine corrente…", lambda: c.saveImageRequested.emit(self))
         menu.addSeparator()
         wmenu = menu.addMenu("Finestra")
+        wmenu.addAction("Scrivi i valori…", lambda: c.edit_window_values())
         wmenu.addAction("Predefinita", c.default_window)
         for name, (wc, ww) in WINDOW_PRESETS.items():
             wmenu.addAction(f"{name}  (L {wc} / W {ww})", lambda wc=wc, ww=ww: c.set_window(wc, ww))
@@ -586,6 +592,7 @@ class MPRWidget(QWidget):
         self.show_lines = True
         self.interacting = False
         self.preview = None  # MPRSeriesPlan mostrato come anteprima
+        self.show_overlay = True
         self.mouse_mode = "window"
         s = volume.series
         self.wl_center, self.wl_width = s.default_window()
@@ -736,6 +743,17 @@ class MPRWidget(QWidget):
     def set_window(self, c: float, w: float):
         self.wl_center, self.wl_width = c, max(1.0, w)
         self.update_views()
+
+    def edit_window_values(self, at=None):
+        from PySide6.QtCore import QPoint
+
+        from .widgets import ask_window
+
+        unit = "HU" if self.volume.series.modality == "CT" else ""
+        res = ask_window(self, self.wl_center, self.wl_width, unit,
+                         at - QPoint(260, 150) if at is not None else None)
+        if res is not None:
+            self.set_window(*res)
 
     def default_window(self):
         self.set_window(*self.volume.series.default_window())

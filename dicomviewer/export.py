@@ -90,12 +90,14 @@ class MPRSeriesPlan:
 def plan_mpr_series(volume: Volume, u: np.ndarray, v: np.ndarray, center: np.ndarray,
                     spacing: float, start: Optional[float] = None, end: Optional[float] = None,
                     slab: float = 0.0, mode: str = "avg", pixel: Optional[float] = None,
-                    description: str = "MPR") -> MPRSeriesPlan:
+                    description: str = "MPR",
+                    fov: Optional[tuple[float, float]] = None) -> MPRSeriesPlan:
     """Prepara una serie MPR.
 
     `start`/`end` sono in mm lungo la normale rispetto a `center`; se omessi si
     copre tutto il volume. L'area dell'immagine è il rettangolo che contiene
-    il volume visto lungo la normale.
+    il volume visto lungo la normale; con `fov` = (larghezza, altezza) in mm
+    l'immagine ha quella dimensione ed è centrata sul mirino.
     """
     u = u / np.linalg.norm(u)
     v = v / np.linalg.norm(v)
@@ -118,9 +120,20 @@ def plan_mpr_series(volume: Volume, u: np.ndarray, v: np.ndarray, center: np.nda
     span = (count - 1) * spacing
     first = lo + ((hi - lo) - span) / 2
     positions = [float(first + i * spacing) for i in range(count)]
-    width = int(np.ceil((pa.max() - pa.min()) / pixel))
-    height = int(np.ceil((pb.max() - pb.min()) / pixel))
-    corner_uv = (float(pa.min()) + pixel / 2, float(pb.min()) + pixel / 2)
+    if fov is None:
+        width = int(np.ceil((pa.max() - pa.min()) / pixel))
+        height = int(np.ceil((pb.max() - pb.min()) / pixel))
+        corner_uv = (float(pa.min()) + pixel / 2, float(pb.min()) + pixel / 2)
+    else:
+        if fov[0] <= 0 or fov[1] <= 0:
+            raise ValueError("Il FOV deve essere maggiore di zero.")
+        width = int(np.ceil(fov[0] / pixel - 1e-6))
+        height = int(np.ceil(fov[1] / pixel - 1e-6))
+        ca, cb = float(np.dot(center, u)), float(np.dot(center, v))
+        corner_uv = (ca - width * pixel / 2 + pixel / 2, cb - height * pixel / 2 + pixel / 2)
+    if width > 4096 or height > 4096:
+        raise ValueError(f"Matrice troppo grande ({width}×{height}): aumenta la dimensione "
+                         "del pixel o riduci il FOV.")
     return MPRSeriesPlan(u, v, positions, corner_uv, max(width, 1), max(height, 1), pixel,
                          slab, mode, description)
 
