@@ -81,11 +81,11 @@ def test_pixel_shuffle_roundtrip():
 
 
 def test_filter_registered_and_cached(qapp):
-    from dicomviewer.processing import available_filters, load_plugins
+    from dicomviewer.processing import load_plugins
+    from dicomviewer.processing.pipeline import available_steps
 
     load_plugins()
-    names = [f.name for f in available_filters()]
-    assert any("BM3D" in n for n in names)
+    assert "bm3d" in [s.key for s in available_steps()]
 
     class Inst:
         def __init__(self, i):

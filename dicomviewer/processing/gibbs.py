@@ -129,7 +129,6 @@ def remove_gibbs(img: np.ndarray, band: Optional[tuple[int, int]] = None) -> np.
 
 # ------------------------------------------------------------- filtri viewer
 # Solo nella versione Denoise (stessa condizione dei filtri BM3D).
-from . import register_filter  # noqa: E402
 from .denoiser import AVAILABLE as _DENOISE_AVAILABLE  # noqa: E402
 from .denoiser import CachedFilter, denoise_image  # noqa: E402
 
@@ -155,5 +154,12 @@ class GibbsFilter(CachedFilter):
 
 
 if _DENOISE_AVAILABLE:
-    register_filter(GibbsFilter("Rimozione artefatto di Gibbs (solo RM)"))
-    register_filter(GibbsFilter("Gibbs + riduzione rumore BM3D leggera (solo RM)", 0.5))
+    from .pipeline import CAT_ARTIFACTS, ProcessingStep, register_step  # noqa: E402
+
+    register_step(ProcessingStep(
+        key="gibbs", label="Rimozione artefatto di Gibbs", short="Gibbs",
+        category=CAT_ARTIFACTS, order=10, modalities=("MR",),
+        run=lambda img, series, stride, strength: remove_gibbs(img),
+        tooltip="Toglie le oscillazioni (ringing) vicino ai bordi netti delle RM.\n"
+                "Viene applicata prima della riduzione del rumore.",
+    ))
