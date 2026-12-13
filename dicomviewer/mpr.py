@@ -17,12 +17,12 @@ import math
 from typing import Optional
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QAction, QColor, QFont, QImage, QPainter, QPen
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QLabel,
-                               QToolBar, QVBoxLayout, QWidget)
+                               QMenu, QToolBar, QVBoxLayout, QWidget)
 
-from .viewport import _orientation_letter
+from .viewport import WINDOW_PRESETS, _orientation_letter
 from .volume import Volume
 
 AX, COR, SAG = 0, 1, 2
@@ -285,9 +285,12 @@ class MPRView(QWidget):
     def mousePressEvent(self, e):
         self.activated.emit(self)
         pos = e.position()
+        if e.button() == Qt.MouseButton.RightButton:
+            self._drag = None  # tasto destro: solo menu contestuale
+            return
         hit, j = self._hit(pos) if e.button() == Qt.MouseButton.LeftButton else ("none", None)
         mode = hit if hit != "none" else {
-            Qt.MouseButton.RightButton: "zoom", Qt.MouseButton.MiddleButton: "pan"
+            Qt.MouseButton.MiddleButton: "pan"
         }.get(e.button(), self.ctrl.mouse_mode)
         c = self.to_screen(self.st.center)
         self._drag = dict(mode=mode, j=j, start=pos, last=pos,
@@ -366,6 +369,45 @@ class MPRView(QWidget):
         self.move_along_normal(-np.sign(steps) * max(1, int(abs(steps))) * mult
                                * self.ctrl.volume.min_spacing)
 
+    def event(self, e):
+        # pinch sul trackpad (macOS) → zoom
+        if e.type() == QEvent.Type.NativeGesture and \
+                e.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
+            self.zoom = float(np.clip(self.zoom * (1 + e.value()), 0.2, 40))
+            self.update()
+            return True
+        return super().event(e)
+
+    def contextMenuEvent(self, e):
+        self.activated.emit(self)
+        c = self.ctrl
+        menu = QMenu(self)
+        menu.addAction(f"Crea serie da questo piano ({self.st.plane_name(self.k)})…",
+                       c.createSeriesRequested.emit)
+        menu.addAction("Salva immagine corrente…", lambda: c.saveImageRequested.emit(self))
+        menu.addSeparator()
+        wmenu = menu.addMenu("Finestra")
+        wmenu.addAction("Predefinita", c.default_window)
+        for name, (wc, ww) in WINDOW_PRESETS.items():
+            wmenu.addAction(f"{name}  (L {wc} / W {ww})", lambda wc=wc, ww=ww: c.set_window(wc, ww))
+        inv = QAction("Inverti scala di grigi", menu, checkable=True, checked=c.invert)
+        inv.toggled.connect(lambda _: c.toggle_invert())
+        menu.addAction(inv)
+        lines = QAction("Mirino", menu, checkable=True, checked=c.show_lines)
+        lines.toggled.connect(c.lines_check.setChecked)
+        menu.addAction(lines)
+        menu.addSeparator()
+        menu.addAction("Adatta alla finestra", lambda: (self.fit(), self.update()))
+        menu.addAction("Piani standard", c.reset)
+        menu.exec(e.globalPos())
+
+    def rendered_image(self) -> np.ndarray:
+        """Immagine a piena risoluzione della vista (valori originali)."""
+        c = self.ctrl
+        u, v = self.st.axes[self.k]
+        return c.volume.sample_plane(self.st.plane_origin(self.k), u, v, c.n, c.pixel,
+                                     c.slab, c.mode)
+
     def move_along_normal(self, mm: float):
         n = self.st.normal(self.k)
         self.st.center = self.st.center + mm * n
@@ -399,6 +441,9 @@ class MPRView(QWidget):
 class MPRWidget(QWidget):
     """Scheda MPR: barra strumenti + tre viste."""
 
+    createSeriesRequested = Signal()
+    saveImageRequested = Signal(object)  # MPRView
+
     def __init__(self, volume: Volume, parent=None):
         super().__init__(parent)
         self.volume = volume
@@ -418,6 +463,10 @@ class MPRWidget(QWidget):
 
         tb = QToolBar()
         tb.addAction("Piani standard", self.reset)
+        tb.addSeparator()
+        a_create = tb.addAction("Crea serie…", self.createSeriesRequested.emit)
+        a_create.setToolTip("Genera una nuova serie dal piano della vista attiva "
+                            "e la salva in DICOM o in altri formati")
         tb.addSeparator()
         tb.addWidget(QLabel(" Spessore slab: "))
         self.slab_spin = QDoubleSpinBox()
@@ -442,10 +491,9 @@ class MPRWidget(QWidget):
         self.layout_combo.currentIndexChanged.connect(self.set_layout)
         tb.addWidget(self.layout_combo)
         tb.addSeparator()
-        hint = QLabel("  Trascina il centro per spostare · le linee per traslare un piano · "
-                      "i cerchietti per ruotare · rotella per scorrere")
-        hint.setStyleSheet("color:#999;")
-        tb.addWidget(hint)
+        self.setToolTip("Mirino: trascina il centro per spostare il punto, una linea per "
+                        "traslare quel piano, un cerchietto per ruotare.\nRotella: scorre. "
+                        "Clic destro: menu (crea serie, salva immagine, finestra).")
 
         self.views = [MPRView(self, k) for k in range(3)]
         grid = QGridLayout()

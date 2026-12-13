@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Optional
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QImage, QPainter, QPen
 from PySide6.QtWidgets import QMenu, QWidget
 
@@ -43,6 +43,8 @@ class Viewport(QWidget):
     seriesDropped = Signal(object, str)  # self, chiave serie
     locateRequested = Signal(object, object)  # self, punto 3D (np.ndarray)
     mprRequested = Signal(object)  # serie
+    saveImageRequested = Signal(object, bool)  # self, con le scritte?
+    exportRequested = Signal(object)  # self
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -318,6 +320,9 @@ class Viewport(QWidget):
         self._drag_start = e.position()
         self._drag_button = e.button()
         self._drag_state = (self.center, self.width_, self.zoom, QPointF(self.pan), self.index)
+        if e.button() == Qt.MouseButton.RightButton:
+            self._drag_start = None  # tasto destro: solo menu contestuale
+            return
         if e.button() == Qt.MouseButton.LeftButton and (
                 self.mouse_mode == "locate" or e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
             self._drag_button = "locate"
@@ -334,9 +339,7 @@ class Viewport(QWidget):
         if btn == "locate":
             self._locate(e.position())
             return
-        if btn == Qt.MouseButton.RightButton:
-            mode = "zoom"
-        elif btn == Qt.MouseButton.MiddleButton:
+        if btn == Qt.MouseButton.MiddleButton:
             mode = "pan"
         if mode == "window":
             scale = max(w0, 1.0) / 300.0
@@ -369,6 +372,15 @@ class Viewport(QWidget):
         n = max(1, int(abs(steps)))
         self.scroll(step * n)
 
+    def event(self, e):
+        # pinch sul trackpad (macOS) → zoom
+        if e.type() == QEvent.Type.NativeGesture and \
+                e.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
+            self.zoom = float(np.clip(self.zoom * (1 + e.value()), 0.1, 40))
+            self.update()
+            return True
+        return super().event(e)
+
     def leaveEvent(self, e):
         self._pixel_value = None
         self.update()
@@ -396,9 +408,7 @@ class Viewport(QWidget):
         self.update()
 
     def contextMenuEvent(self, e):
-        # il tasto destro trascinato fa zoom: mostra il menu solo se non c'è stato movimento
-        if self._drag_state and abs(self.zoom - self._drag_state[2]) > 1e-6:
-            return
+        self.activated.emit(self)
         menu = QMenu(self)
         a = QAction("Sincronizza questa finestra", menu, checkable=True, checked=self.linked)
         a.toggled.connect(self._set_linked)
@@ -427,6 +437,13 @@ class Viewport(QWidget):
         menu.addSeparator()
         if self.series is not None:
             menu.addAction("Apri MPR di questa serie", lambda: self.mprRequested.emit(self.series))
+            menu.addSeparator()
+            menu.addAction("Salva immagine corrente…",
+                           lambda: self.saveImageRequested.emit(self, False))
+            menu.addAction("Salva come appare (con scritte)…",
+                           lambda: self.saveImageRequested.emit(self, True))
+            menu.addAction("Esporta serie…", lambda: self.exportRequested.emit(self))
+            menu.addSeparator()
         menu.addAction("Svuota finestra", lambda: self.set_series(None))
         menu.exec(e.globalPos())
 

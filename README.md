@@ -36,6 +36,17 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
     parassiali; ruotando in due viste diverse si ottengono piani doppio obliqui;
   - *Piani standard* riporta tutto all'inizio;
   - **Slab** regolabile (media, MIP, MinIP), tre layout, doppio clic per ingrandire una vista.
+- **Nuove serie dall'MPR** (*Crea serie…* nella barra MPR o clic destro su una vista): piano
+  della vista (anche obliquo), estensione (tutto il volume o un intervallo attorno al
+  mirino), distanza fra le immagini, spessore con media/MIP/MinIP, dimensione pixel.
+  La serie viene salvata come **DICOM** (stesso paziente e studio, con geometria completa:
+  si apre in qualsiasi PACS) e aggiunta all'elenco; facoltativamente anche come
+  PNG, JPEG, TIFF, BMP o volume NumPy.
+- **Esportazione** di qualsiasi serie (clic destro → *Esporta serie…*, Ctrl+E): DICOM
+  (copia degli originali, utile per salvare un CD su disco), PNG, JPEG, TIFF, BMP con la
+  finestra scelta, oppure NumPy `.npy` con i valori originali (HU) + metadati JSON, comodo
+  per il denoiser. *Salva immagine corrente…* (Ctrl+S) salva la singola immagine, pulita o
+  con le scritte.
 - Finestra/livello (preset TC F2–F8), zoom, pan, inversione, valore HU sotto il cursore,
   marcatori di orientamento, miniature delle serie.
 - **Pipeline di elaborazione** pronta per il denoiser (menu *Elaborazione*, vedi sotto).
@@ -46,7 +57,8 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
 |---|---|
 | Scorrere le immagini | Rotella, ↑/↓, PagSu/PagGiù, Home/Fine |
 | Finestra/livello | Tasto sinistro (strumento "Finestra W/L") |
-| Zoom | Tasto destro trascinato, Ctrl+rotella |
+| Menu (finestra, MPR, salva, esporta) | Clic destro |
+| Zoom | Ctrl+rotella, pinch sul trackpad, strumento Zoom (Z) |
 | Sposta | Tasto centrale |
 | Finestra successiva | Tab |
 | Sincronizzazione on/off | S |
@@ -121,6 +133,8 @@ dicomviewer/
   geometry.py     geometria 3D: linee di riferimento, localizzatore
   volume.py       volume 3D e ricampionamento su piani obliqui
   mpr.py          scheda MPR
+  export.py       creazione serie DICOM dall'MPR, esportazione immagini
+  dialogs.py      finestre di dialogo di creazione/esportazione
   sync.py         sincronizzazione dello scorrimento
   mainwindow.py   finestra principale
   processing/     filtri (punto di aggancio del denoiser)

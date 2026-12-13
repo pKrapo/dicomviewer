@@ -80,12 +80,20 @@ class Volume:
     def sample_plane(self, center: np.ndarray, u: np.ndarray, v: np.ndarray, n: int,
                      pixel: float, slab: float = 0.0, mode: str = "avg",
                      fast: bool = False) -> np.ndarray:
-        """Immagine n×n del piano (u, v) centrata in `center`, pixel in mm.
+        """Immagine n×n del piano (u, v) centrata in `center`, pixel in mm."""
+        corner = center - (n / 2 - 0.5) * pixel * (u + v)
+        return self.sample_rect(corner, u, v, n, n, pixel, slab, mode, fast)
+
+    def sample_rect(self, corner: np.ndarray, u: np.ndarray, v: np.ndarray, w: int, h: int,
+                    pixel: float, slab: float = 0.0, mode: str = "avg",
+                    fast: bool = False) -> np.ndarray:
+        """Immagine h×w: il pixel (riga i, colonna j) è in corner + j·pixel·u + i·pixel·v.
 
         Con `slab` > 0 combina più piani paralleli (media, MIP o MinIP).
         `fast` riduce il numero di piani dello slab (durante il trascinamento).
         """
-        offs = (np.arange(n, dtype=np.float64) + 0.5 - n / 2) * pixel
+        cols = np.arange(w, dtype=np.float64) * pixel
+        rows = np.arange(h, dtype=np.float64) * pixel
         normal = np.cross(u, v)
         if slab <= 0:
             depths = [0.0]
@@ -96,9 +104,9 @@ class Volume:
             depths = list(np.linspace(-slab / 2, slab / 2, m))
 
         def one(dz):
-            base = center + dz * normal
-            pts = (base[None, None, :] + offs[None, :, None] * u[None, None, :]
-                   + offs[:, None, None] * v[None, None, :])
+            base = corner + dz * normal
+            pts = (base[None, None, :] + cols[None, :, None] * u[None, None, :]
+                   + rows[:, None, None] * v[None, None, :])
             return self.sample(pts)
 
         if len(depths) == 1:

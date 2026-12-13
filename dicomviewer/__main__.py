@@ -1,3 +1,4 @@
+import os
 import sys
 
 from PySide6.QtWidgets import QApplication
@@ -35,6 +36,21 @@ def selftest(folder: str) -> int:
             except Exception as exc:
                 ok = False
                 print(f"ERR {s.label()}: {exc}")
+    # formati immagine per l'esportazione (plugin Qt presenti nel pacchetto?)
+    import tempfile
+
+    import numpy as np
+
+    from dicomviewer.export import save_image
+
+    tmp = tempfile.mkdtemp()
+    for ext in ("png", "jpg", "tif", "bmp"):
+        try:
+            save_image(np.zeros((8, 8), np.uint8), os.path.join(tmp, f"test.{ext}"))
+            print(f"OK  esportazione {ext}")
+        except Exception as exc:
+            ok = False
+            print(f"ERR esportazione {ext}: {exc}")
     return 0 if ok and studies and available_filters() else 1
 
 

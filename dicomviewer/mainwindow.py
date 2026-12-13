@@ -18,6 +18,10 @@ from . import __version__
 from .loader import load_studies
 from .media import looks_like_dicom_media, removable_volumes
 from .series import Series, Study
+from .dialogs import ExportDialog, MPRSeriesDialog, app_data_folder, default_folder, remember_folder
+from .export import (export_series, save_image, window_to_uint8, write_mpr_series,
+                     aspect_resample)
+from .jobs import BackgroundTask
 from .geometry import are_parallel, nearest_slice, reference_line, same_frame
 from .mpr import MPRWidget
 from .sync import SyncManager
@@ -283,6 +287,15 @@ class MainWindow(QMainWindow):
         for a in (a_open, a_cd):
             file_menu.addAction(a)
             tb.addAction(a)
+        a_export = QAction("Esporta serie attiva…", self, shortcut="Ctrl+E")
+        a_export.triggered.connect(lambda: self.active and self.active.series
+                                   and self.export_series_dialog(
+                                       self.active.series, (self.active.center, self.active.width_),
+                                       self.active.invert))
+        a_save = QAction("Salva immagine corrente…", self, shortcut="Ctrl+S")
+        a_save.triggered.connect(self._save_current_image)
+        file_menu.addAction(a_export)
+        file_menu.addAction(a_save)
         file_menu.addSeparator()
         file_menu.addAction(a_clear)
         file_menu.addAction(a_quit)
@@ -388,7 +401,8 @@ class MainWindow(QMainWindow):
             "Rotella: scorre le immagini\n"
             "Ctrl + rotella: zoom\n"
             "Tasto sinistro: strumento selezionato (W/L, Sposta, Zoom, Scorri)\n"
-            "Tasto destro trascinato: zoom — clic destro: menu\n"
+            "Clic destro: menu (finestra, MPR, salva, esporta…)\n"
+            "Zoom: Ctrl + rotella, pinch sul trackpad o strumento Zoom (Z)\n"
             "Tasto centrale: sposta\n"
             "Doppio clic: ingrandisce/riduce la finestra\n"
             "↑ ↓ / PagSu PagGiù / Home Fine: scorre le immagini\n"
@@ -405,7 +419,9 @@ class MainWindow(QMainWindow):
             "per escludere una singola finestra.\n\n"
             "MPR: trascina il centro del mirino per spostarlo, una linea per\n"
             "traslare quel piano, un cerchietto per ruotare i piani (paracoronali,\n"
-            "parasagittali, parassiali, doppio obliqui). \"Piani standard\" ripristina."
+            "parasagittali, parassiali, doppio obliqui). \"Piani standard\" ripristina.\n"
+            "\"Crea serie…\" genera una nuova serie dal piano della vista attiva e la\n"
+            "salva in DICOM (e, se vuoi, in PNG/JPEG/TIFF/BMP o NumPy)."
         ))
 
     # ----------------------------------------------------------- layout
@@ -421,6 +437,9 @@ class MainWindow(QMainWindow):
             vp.seriesDropped.connect(self._on_series_dropped)
             vp.locateRequested.connect(self._on_locate)
             vp.mprRequested.connect(self.open_mpr)
+            vp.saveImageRequested.connect(self.save_viewport_image)
+            vp.exportRequested.connect(lambda v: v.series and self.export_series_dialog(
+                v.series, (v.center, v.width_), v.invert))
             vp.mouse_mode = self._mouse_mode()
             vp.show_overlay = getattr(self, "_overlay", True)
             self.viewports.append(vp)
@@ -613,12 +632,125 @@ class MainWindow(QMainWindow):
 
     def _mpr_ready(self, vol):
         w = MPRWidget(vol)
+        w.createSeriesRequested.connect(lambda w=w: self.create_mpr_series(w))
+        w.saveImageRequested.connect(self.save_mpr_image)
         w.mouse_mode = self._mouse_mode() if self._mouse_mode() != "locate" else "window"
         title = f"MPR · {vol.series.series_number} {vol.series.description}"[:40]
         i = self.tabs.addTab(w, title)
         self.tabs.setCurrentIndex(i)
         if vol.warnings:
             self.statusBar().showMessage("Attenzione: " + " ".join(vol.warnings), 10000)
+
+    # ------------------------------------------------------ export / nuove serie
+    def create_mpr_series(self, mpr: MPRWidget):
+        dlg = MPRSeriesDialog(mpr, self)
+        if not dlg.exec():
+            return
+        plan = dlg.plan()
+        out_dir = dlg.dicom_dir.path() if dlg.save_dicom.isChecked() else app_data_folder()
+        img_fmt = dlg.img_fmt.currentData() if dlg.save_img.isChecked() else None
+        img_dir = dlg.img_dir.path()
+        window = (mpr.wl_center, mpr.wl_width)
+        invert = mpr.invert
+        vol = mpr.volume
+        saved = dlg.save_dicom.isChecked()
+
+        def work(progress, cancelled):
+            n = len(plan)
+            total = n * (2 if img_fmt else 1)
+            folder = write_mpr_series(vol, plan, out_dir, window,
+                                      lambda d, t: progress(d, total), cancelled)
+            studies = load_studies(folder)
+            img_folder = None
+            if img_fmt and studies:
+                s = studies[0].series[0]
+                img_folder = export_series(s, img_dir, img_fmt, window, invert,
+                                           lambda d, t: progress(n + d, total), cancelled)
+            return folder, studies, img_folder
+
+        def done(res):
+            folder, studies, img_folder = res
+            self._import_done(studies, folder)
+            msg = f"Serie \"{plan.description}\" creata ({len(plan)} immagini)."
+            if saved:
+                msg += f"\n\nDICOM salvati in:\n{folder}"
+            if img_folder:
+                msg += f"\n\nImmagini esportate in:\n{img_folder}"
+            QMessageBox.information(self, "Nuova serie", msg)
+
+        BackgroundTask(self, "Crea serie", f"Creazione di {len(plan)} immagini…",
+                       work, done).start()
+
+    def export_series_dialog(self, series: Series, window=None, invert=False):
+        dlg = ExportDialog(series, window, invert, self)
+        if not dlg.exec():
+            return
+        o = dlg.options()
+
+        def work(progress, cancelled):
+            return export_series(series, o["out_dir"], o["fmt"], o["window"], o["invert"],
+                                 progress, cancelled)
+
+        BackgroundTask(self, "Esporta", f"Esportazione di {len(series)} immagini…", work,
+                       lambda folder: QMessageBox.information(
+                           self, "Esportazione completata", f"File salvati in:\n{folder}")
+                       ).start()
+
+    def _ask_image_path(self, name: str) -> Optional[str]:
+        filters = "PNG (*.png);;JPEG (*.jpg);;TIFF (*.tif);;BMP (*.bmp)"
+        path, flt = QFileDialog.getSaveFileName(
+            self, "Salva immagine", os.path.join(default_folder(), name + ".png"), filters)
+        if not path:
+            return None
+        if not os.path.splitext(path)[1]:
+            path += "." + flt.split("*.")[1].rstrip(")")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        remember_folder(os.path.dirname(path))
+        return path
+
+    def _save_current_image(self):
+        m = self.current_mpr()
+        if m is not None and m.active is not None:
+            self.save_mpr_image(m.active)
+        elif self.active is not None:
+            self.save_viewport_image(self.active, False)
+
+    def save_viewport_image(self, vp: Viewport, with_overlay: bool):
+        s = vp.series
+        if s is None:
+            return
+        from .export import safe_name
+
+        path = self._ask_image_path(safe_name(f"{s.description}_{vp.index + 1}"))
+        if not path:
+            return
+        try:
+            if with_overlay:
+                if not vp.grab().save(path):
+                    raise OSError("formato non supportato")
+            else:
+                img = vp._image()
+                arr8 = window_to_uint8(img, vp.center, vp.width_, vp.invert,
+                                       s.photometric == "MONOCHROME1")
+                save_image(aspect_resample(arr8, s.pixel_spacing), path)
+            self.statusBar().showMessage(f"Immagine salvata: {path}", 5000)
+        except Exception as exc:
+            QMessageBox.warning(self, "Errore", f"Impossibile salvare l'immagine:\n{exc}")
+
+    def save_mpr_image(self, view):
+        from .export import safe_name
+
+        c = view.ctrl
+        path = self._ask_image_path(safe_name(f"MPR_{view.st.plane_name(view.k)}"))
+        if not path:
+            return
+        try:
+            arr8 = window_to_uint8(view.rendered_image(), c.wl_center, c.wl_width, c.invert,
+                                   c.volume.series.photometric == "MONOCHROME1")
+            save_image(arr8, path)
+            self.statusBar().showMessage(f"Immagine salvata: {path}", 5000)
+        except Exception as exc:
+            QMessageBox.warning(self, "Errore", f"Impossibile salvare l'immagine:\n{exc}")
 
     def _close_tab(self, i: int):
         if i == 0:
@@ -653,6 +785,7 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         menu.addAction("Mostra nella finestra attiva", lambda: self._tree_double_click(item, 0))
         menu.addAction("Apri MPR", lambda: self.open_mpr(s))
+        menu.addAction("Esporta serie…", lambda: self.export_series_dialog(s))
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     # ----------------------------------------------------------- import
@@ -835,6 +968,7 @@ class MainWindow(QMainWindow):
                 self.import_path(p if os.path.isdir(p) else os.path.dirname(p))
 
     def closeEvent(self, e):
+        BackgroundTask.cancel_all()
         for job in list(self._jobs):
             job.worker.cancel = True
             job.dlg.close()
