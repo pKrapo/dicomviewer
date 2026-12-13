@@ -25,8 +25,9 @@ _bm4d_dir = os.path.dirname(_bm4d.__file__)
 for _f in os.listdir(_bm4d_dir):
     if _f.endswith((".so", ".dll", ".dylib", ".mat")):
         datas.append((os.path.join(_bm4d_dir, _f), "bm4d"))
-# modello ONNX della rete sperimentale
-datas.append((os.path.join(ROOT, "dicomviewer", "processing", "models", "nb2nb_mr.onnx"), "dicomviewer/processing/models"))
+# modelli ONNX della rete sperimentale v2 (TC e RM)
+for _m in ("rete2_ct.onnx", "rete2_mr.onnx"):
+    datas.append((os.path.join(ROOT, "dicomviewer", "processing", "models", _m), "dicomviewer/processing/models"))
 
 a = Analysis(
     [os.path.join(ROOT, "run.py")],

@@ -80,8 +80,15 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
     tiene conto del rumore "a grana" delle immagini ingrandite in ricostruzione e non tocca i
     pixel fuori dal campo di vista; in TC la forza è limitata per non appiattire i dettagli
     piccoli;
-  - *Rete neurale (sperimentale, solo RM)*: U-Net self-supervised eseguita con ONNX Runtime.
-    Toglie più rumore ma può smussare bordi fini: da confrontare sempre con l'originale.
+  - *Rete neurale v2 (sperimentale)*, per TC e RM: piccola U-Net eseguita con ONNX Runtime.
+    In TC è addestrata su coppie reali dose piena / bassa dose (Mayo Clinic LDCT, CC BY 4.0),
+    in RM su volumi pubblici BraTS con rumore noto. Nei test toglie più rumore di BM3D senza
+    creare macchie false e conserva noduli e tumori veri; in RM lavora a forza 0,6 per non
+    attenuare i dettagli di 1-2 pixel. Da confrontare sempre con l'originale.
+  - *Rete neurale v2 + mappa di incertezza*: come sopra, e colora in rosso le zone dove la
+    rete stessa stima di poter sbagliare di più (es. osso molto denso, bordi del liquor):
+    lì conviene guardare l'immagine originale.
+  - *Gibbs + rete neurale v2 (solo RM)*: rimozione del ringing seguita dalla rete.
   - *Rimozione artefatto di Gibbs (solo RM)*, anche combinata con BM3D leggera: toglie le
     righe parallele ai bordi netti dovute al troncamento del k-space (Kellner et al. 2016),
     che sulle T2 del midollo possono simulare una siringomielia. Lavora alla risoluzione

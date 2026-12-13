@@ -270,12 +270,34 @@ class Viewport(QWidget):
                 buf = 255 - buf
             if self.invert:
                 buf = 255 - buf
-            buf = np.ascontiguousarray(buf)
-            h, w = buf.shape
-            qimg = QImage(buf.data, w, h, w, QImage.Format.Format_Grayscale8)
+            ov = self._filter_overlay(buf.shape)
+            if ov is not None:  # es. mappa di incertezza della rete: rosso semitrasparente
+                a = ov * 0.6
+                rgb = np.repeat(buf[..., None].astype(np.float32), 3, axis=2)
+                rgb[..., 0] = rgb[..., 0] * (1 - a) + 255 * a
+                rgb[..., 1] *= 1 - a
+                rgb[..., 2] *= 1 - a
+                buf = np.ascontiguousarray(rgb.astype(np.uint8))
+                h, w, _ = buf.shape
+                qimg = QImage(buf.data, w, h, 3 * w, QImage.Format.Format_RGB888)
+            else:
+                buf = np.ascontiguousarray(buf)
+                h, w = buf.shape
+                qimg = QImage(buf.data, w, h, w, QImage.Format.Format_Grayscale8)
         self._qimage_buf = buf  # mantiene viva la memoria
         self._qimage, self._qimage_key = qimg, key
         return qimg
+
+    def _filter_overlay(self, shape) -> Optional[np.ndarray]:
+        """Mappa 0..1 che il filtro attivo vuole sovrapporre all'immagine, se ne ha una."""
+        fn = getattr(self.filter, "overlay", None)
+        if fn is None:
+            return None
+        try:
+            ov = fn(self.series, self.index)
+        except Exception:
+            return None
+        return ov if ov is not None and ov.shape == tuple(shape) else None
 
     def _image_rect(self, qimg: QImage) -> QRectF:
         """Rettangolo dell'immagine (prima della rotazione) rispettando il pixel spacing."""
