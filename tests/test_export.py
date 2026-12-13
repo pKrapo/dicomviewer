@@ -23,13 +23,6 @@ from test_core import by_desc, studies  # noqa: E402,F401  (fixture)
 
 
 @pytest.fixture(scope="module")
-def qapp():
-    from PySide6.QtGui import QGuiApplication
-
-    return QGuiApplication.instance() or QGuiApplication([])
-
-
-@pytest.fixture(scope="module")
 def volume(studies):
     return build_volume(by_desc(studies, "Torace 1.25mm", 1))
 

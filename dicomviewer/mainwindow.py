@@ -11,6 +11,7 @@ from PySide6.QtGui import (QAction, QActionGroup, QColor, QDrag, QIcon, QImage, 
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDockWidget, QFileDialog, QGridLayout, QInputDialog,
     QLabel, QMainWindow, QMenu, QMessageBox, QProgressDialog, QTabBar, QTabWidget, QToolBar,
+    QToolButton,
     QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
@@ -19,8 +20,8 @@ from .loader import load_studies
 from .media import looks_like_dicom_media, removable_volumes
 from .series import Series, Study
 from .dialogs import ExportDialog, MPRSeriesDialog, app_data_folder, default_folder, remember_folder
-from .export import (export_series, save_image, window_to_uint8, write_mpr_series,
-                     aspect_resample)
+from .export import (apply_orientation, aspect_resample, export_series, save_image,
+                     window_to_uint8, write_mpr_series)
 from .jobs import BackgroundTask
 from .geometry import are_parallel, nearest_slice, reference_line, same_frame
 from .mpr import MPRWidget
@@ -288,10 +289,7 @@ class MainWindow(QMainWindow):
             file_menu.addAction(a)
             tb.addAction(a)
         a_export = QAction("Esporta serie attiva…", self, shortcut="Ctrl+E")
-        a_export.triggered.connect(lambda: self.active and self.active.series
-                                   and self.export_series_dialog(
-                                       self.active.series, (self.active.center, self.active.width_),
-                                       self.active.invert))
+        a_export.triggered.connect(lambda: self.active and self._export_viewport(self.active))
         a_save = QAction("Salva immagine corrente…", self, shortcut="Ctrl+S")
         a_save.triggered.connect(self._save_current_image)
         file_menu.addAction(a_export)
@@ -320,7 +318,7 @@ class MainWindow(QMainWindow):
         mgroup = QActionGroup(self)
         for mode, label, key in [("window", "Finestra W/L", "W"), ("pan", "Sposta", "P"),
                                  ("zoom", "Zoom", "Z"), ("scroll", "Scorri", "X"),
-                                 ("locate", "Localizza", "L")]:
+                                 ("rotate", "Ruota", "T"), ("locate", "Localizza", "L")]:
             a = QAction(label, self, checkable=True, shortcut=key)
             a.setChecked(mode == "window")
             a.triggered.connect(lambda _=False, m=mode: self.set_mouse_mode(m))
@@ -367,6 +365,31 @@ class MainWindow(QMainWindow):
             tb.addAction(a)
             view_menu.addAction(a)
         view_menu.addAction(a_ovl)
+        orient_menu = self.menuBar().addMenu("&Orientamento")
+        for key, label, sc in [("cw", "Ruota 90° in senso orario", "]"),
+                               ("ccw", "Ruota 90° in senso antiorario", "["),
+                               ("180", "Ruota 180°", None),
+                               (None, None, None),
+                               ("h", "Specchia destra/sinistra", "H"),
+                               ("v", "Specchia su/giù", "V"),
+                               (None, None, None),
+                               ("free", "Rotazione libera (angolo)…", None),
+                               ("reset", "Ripristina orientamento", "Shift+R")]:
+            if key is None:
+                orient_menu.addSeparator()
+                continue
+            a = QAction(label, self)
+            if sc:
+                a.setShortcut(sc)
+            a.triggered.connect(lambda _=False, k=key: self._orient(k))
+            orient_menu.addAction(a)
+        orient_menu.addSeparator()
+        orient_menu.addAction("Rotazione libera col mouse: strumento \"Ruota\" (T)").setEnabled(False)
+        tb_orient = QToolButton()
+        tb_orient.setText("Orientamento")
+        tb_orient.setMenu(orient_menu)
+        tb_orient.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        tb.addWidget(tb_orient)
         view_menu.addAction(self.series_dock.toggleViewAction())
 
         wl_menu = self.menuBar().addMenu("&Finestra")
@@ -411,6 +434,8 @@ class MainWindow(QMainWindow):
             "Maiusc + clic (o strumento Localizza, L): localizzatore 3D —\n"
             "    le altre finestre vanno alla slice che contiene il punto (Esc per nasconderlo)\n"
             "Ctrl+R: linee di riferimento on/off\n"
+            "] / [: ruota 90° orario/antiorario — H / V: specchia dx-sx / su-giù\n"
+            "T: strumento Ruota (rotazione libera col mouse) — Maiusc+R: ripristina orientamento\n"
             "M: MPR della serie nella finestra attiva\n"
             "F1–F8: preset di finestra\n\n"
             "Trascina una serie dall'elenco in una finestra per visualizzarla.\n"
@@ -438,8 +463,7 @@ class MainWindow(QMainWindow):
             vp.locateRequested.connect(self._on_locate)
             vp.mprRequested.connect(self.open_mpr)
             vp.saveImageRequested.connect(self.save_viewport_image)
-            vp.exportRequested.connect(lambda v: v.series and self.export_series_dialog(
-                v.series, (v.center, v.width_), v.invert))
+            vp.exportRequested.connect(self._export_viewport)
             vp.mouse_mode = self._mouse_mode()
             vp.show_overlay = getattr(self, "_overlay", True)
             self.viewports.append(vp)
@@ -498,7 +522,46 @@ class MainWindow(QMainWindow):
         for vp in self.viewports:
             vp.mouse_mode = mode
         for m in self._mpr_widgets():
-            m.mouse_mode = mode if mode != "locate" else "window"
+            m.mouse_mode = self._mpr_mouse_mode(mode)
+
+    @staticmethod
+    def _mpr_mouse_mode(mode: str) -> str:
+        return {"locate": "window", "rotate": "spin_tool"}.get(mode, mode)
+
+    # ------------------------------------------------------- orientamento
+    def _orientation_target(self):
+        """Finestra (o vista MPR) a cui applicare rotazioni e specchiature."""
+        m = self.current_mpr()
+        if m is not None:
+            from .mpr import _ViewOrientation
+
+            return _ViewOrientation(m.active) if m.active is not None else None
+        return self.active if self.active is not None and self.active.series else None
+
+    def _orient(self, action: str):
+        t = self._orientation_target()
+        if t is None:
+            return
+        if action == "cw":
+            t.rotate_by(90)
+        elif action == "ccw":
+            t.rotate_by(-90)
+        elif action == "180":
+            t.rotate_by(180)
+        elif action == "h":
+            t.flip_horizontal()
+        elif action == "v":
+            t.flip_vertical()
+        elif action == "free":
+            from .viewport import ask_rotation
+
+            val = ask_rotation(self, t.rotation)
+            if val is not None:
+                t.set_rotation(val)
+        elif action == "reset":
+            t.reset_orientation()
+        if isinstance(t, Viewport):
+            self.update_references()
 
     def _toggle_sync(self, on: bool):
         self.sync.enabled = on
@@ -634,7 +697,7 @@ class MainWindow(QMainWindow):
         w = MPRWidget(vol)
         w.createSeriesRequested.connect(lambda w=w: self.create_mpr_series(w))
         w.saveImageRequested.connect(self.save_mpr_image)
-        w.mouse_mode = self._mouse_mode() if self._mouse_mode() != "locate" else "window"
+        w.mouse_mode = self._mpr_mouse_mode(self._mouse_mode())
         title = f"MPR · {vol.series.series_number} {vol.series.description}"[:40]
         i = self.tabs.addTab(w, title)
         self.tabs.setCurrentIndex(i)
@@ -643,9 +706,20 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------ export / nuove serie
     def create_mpr_series(self, mpr: MPRWidget):
-        dlg = MPRSeriesDialog(mpr, self)
-        if not dlg.exec():
+        """Apre la pianificazione (non bloccante): l'anteprima si aggiorna dal vivo."""
+        dlg = getattr(mpr, "_series_dialog", None)
+        if dlg is not None and dlg.isVisible():
+            dlg.raise_()
+            dlg.activateWindow()
             return
+        dlg = MPRSeriesDialog(mpr, self)
+        mpr._series_dialog = dlg
+        dlg.setModal(False)
+        dlg.accepted.connect(lambda: self._run_mpr_series(mpr, dlg))
+        dlg.finished.connect(lambda _: mpr.set_preview(None))
+        dlg.show()
+
+    def _run_mpr_series(self, mpr: MPRWidget, dlg: MPRSeriesDialog):
         plan = dlg.plan()
         out_dir = dlg.dicom_dir.path() if dlg.save_dicom.isChecked() else app_data_folder()
         img_fmt = dlg.img_fmt.currentData() if dlg.save_img.isChecked() else None
@@ -681,15 +755,16 @@ class MainWindow(QMainWindow):
         BackgroundTask(self, "Crea serie", f"Creazione di {len(plan)} immagini…",
                        work, done).start()
 
-    def export_series_dialog(self, series: Series, window=None, invert=False):
-        dlg = ExportDialog(series, window, invert, self)
+    def export_series_dialog(self, series: Series, window=None, invert=False,
+                             orientation=None):
+        dlg = ExportDialog(series, window, invert, self, orientation)
         if not dlg.exec():
             return
         o = dlg.options()
 
         def work(progress, cancelled):
             return export_series(series, o["out_dir"], o["fmt"], o["window"], o["invert"],
-                                 progress, cancelled)
+                                 progress, cancelled, o["orientation"])
 
         BackgroundTask(self, "Esporta", f"Esportazione di {len(series)} immagini…", work,
                        lambda folder: QMessageBox.information(
@@ -707,6 +782,12 @@ class MainWindow(QMainWindow):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         remember_folder(os.path.dirname(path))
         return path
+
+    def _export_viewport(self, v: Viewport):
+        if v.series is None:
+            return
+        orient = (v.rotation, v.flip_h, v.flip_v) if v.has_orientation() else None
+        self.export_series_dialog(v.series, (v.center, v.width_), v.invert, orient)
 
     def _save_current_image(self):
         m = self.current_mpr()
@@ -732,7 +813,9 @@ class MainWindow(QMainWindow):
                 img = vp._image()
                 arr8 = window_to_uint8(img, vp.center, vp.width_, vp.invert,
                                        s.photometric == "MONOCHROME1")
-                save_image(aspect_resample(arr8, s.pixel_spacing), path)
+                arr8 = apply_orientation(aspect_resample(arr8, s.pixel_spacing),
+                                         vp.rotation, vp.flip_h, vp.flip_v)
+                save_image(arr8, path)
             self.statusBar().showMessage(f"Immagine salvata: {path}", 5000)
         except Exception as exc:
             QMessageBox.warning(self, "Errore", f"Impossibile salvare l'immagine:\n{exc}")

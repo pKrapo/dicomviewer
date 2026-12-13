@@ -261,6 +261,44 @@ def save_image(arr8: np.ndarray, path: str, quality: int = 95) -> None:
         raise OSError(f"Impossibile salvare {path} (formato non supportato?)")
 
 
+def apply_orientation(arr8: np.ndarray, rotation: float = 0.0, flip_h: bool = False,
+                      flip_v: bool = False) -> np.ndarray:
+    """Applica specchiatura e poi rotazione (gradi, orari) come nel visualizzatore."""
+    a = arr8
+    if flip_h:
+        a = a[:, ::-1]
+    if flip_v:
+        a = a[::-1]
+    r = rotation % 360.0
+    k = int(round(r / 90.0))
+    if abs(r - k * 90.0) < 1e-6:
+        return np.ascontiguousarray(np.rot90(a, -(k % 4)))  # np.rot90 positivo = antiorario
+    # angolo libero: QPainter su sfondo nero, immagine contenuta tutta
+    from PySide6.QtCore import QPointF, Qt
+    from PySide6.QtGui import QImage, QPainter, QTransform
+
+    a = np.ascontiguousarray(a)
+    h, w = a.shape[:2]
+    gray = a.ndim == 2
+    src = (QImage(a.data, w, h, w, QImage.Format.Format_Grayscale8) if gray
+           else QImage(a.data, w, h, 3 * w, QImage.Format.Format_RGB888))
+    t = QTransform().rotate(rotation)
+    box = t.mapRect(src.rect().toRectF())
+    out = QImage(int(np.ceil(box.width())), int(np.ceil(box.height())),
+                 QImage.Format.Format_RGB888)
+    out.fill(Qt.GlobalColor.black)
+    p = QPainter(out)
+    p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+    p.translate(out.width() / 2, out.height() / 2)
+    p.rotate(rotation)
+    p.drawImage(QPointF(-w / 2, -h / 2), src)
+    p.end()
+    ptr = out.constBits()
+    arr = np.frombuffer(ptr, np.uint8, out.sizeInBytes()).reshape(
+        out.height(), out.bytesPerLine())[:, :out.width() * 3].reshape(out.height(), out.width(), 3)
+    return np.ascontiguousarray(arr[..., 0] if gray else arr)
+
+
 def aspect_resample(arr: np.ndarray, pixel_spacing: tuple[float, float]) -> np.ndarray:
     """Ridimensiona (nearest) per pixel quadrati se la spaziatura non è isotropa."""
     rs, cs = pixel_spacing
@@ -278,8 +316,12 @@ def aspect_resample(arr: np.ndarray, pixel_spacing: tuple[float, float]) -> np.n
 
 def export_series(series: Series, out_dir: str, fmt: str,
                   window: Optional[tuple[float, float]] = None, invert: bool = False,
-                  progress: Progress = None, cancelled: Cancelled = None) -> str:
-    """Esporta una serie in `fmt` ('DICOM', 'PNG', 'JPEG', 'TIFF', 'BMP', 'NumPy')."""
+                  progress: Progress = None, cancelled: Cancelled = None,
+                  orientation: Optional[tuple[float, bool, bool]] = None) -> str:
+    """Esporta una serie in `fmt` ('DICOM', 'PNG', 'JPEG', 'TIFF', 'BMP', 'NumPy').
+
+    `orientation` = (rotazione, specchia dx/sx, specchia su/giù) per i formati immagine.
+    """
     total = len(series)
     folder = unique_dir(os.path.join(
         out_dir, safe_name(f"{series.patient_name}_SE{series.series_number}_{series.description}")))
@@ -332,7 +374,9 @@ def export_series(series: Series, out_dir: str, fmt: str,
         tick(i)
         arr8 = window_to_uint8(series.pixels(i), c, w, invert,
                                series.photometric == "MONOCHROME1")
-        save_image(aspect_resample(arr8, series.pixel_spacing),
-                   os.path.join(folder, f"IM{i + 1:05d}.{ext}"))
+        arr8 = aspect_resample(arr8, series.pixel_spacing)
+        if orientation:
+            arr8 = apply_orientation(arr8, *orientation)
+        save_image(arr8, os.path.join(folder, f"IM{i + 1:05d}.{ext}"))
     tick(total)
     return folder

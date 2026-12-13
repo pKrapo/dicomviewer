@@ -160,7 +160,22 @@ class MPRSeriesDialog(QDialog):
         for w in (self.plane, self.mode):
             w.currentIndexChanged.connect(self._update)
         self.range_all.toggled.connect(self._update)
+        mpr.geometryChanged.connect(self._geometry_changed)
+        self.setWindowTitle("Crea serie dall'MPR — l'anteprima è visibile nelle viste")
         self._update()
+
+    def _geometry_changed(self):
+        # i nomi dei piani cambiano con le rotazioni del mirino
+        for k in range(3):
+            self.plane.setItemText(k, self.mpr.state.plane_name(k))
+        self._update()
+
+    def done(self, r):
+        try:
+            self.mpr.geometryChanged.disconnect(self._geometry_changed)
+        except (RuntimeError, TypeError):
+            pass
+        super().done(r)
 
     def plan(self):
         k = self.plane.currentIndex()
@@ -189,9 +204,11 @@ class MPRSeriesDialog(QDialog):
             p = self.plan()
             self.info.setText(f"Verranno create {len(p)} immagini da {p.width}×{p.height} pixel")
             self.ok_button.setEnabled(True)
+            self.mpr.set_preview(p)
         except ValueError as exc:
             self.info.setText(str(exc))
             self.ok_button.setEnabled(False)
+            self.mpr.set_preview(None)
 
     def _accept(self):
         for chk, picker in ((self.save_dicom, self.dicom_dir), (self.save_img, self.img_dir)):
@@ -209,7 +226,7 @@ class ExportDialog(QDialog):
     """Esporta una serie in DICOM o in un formato immagine."""
 
     def __init__(self, series, window: Optional[tuple[float, float]] = None,
-                 invert: bool = False, parent=None):
+                 invert: bool = False, parent=None, orientation=None):
         super().__init__(parent)
         self.setWindowTitle("Esporta serie")
         self.series = series
@@ -236,6 +253,11 @@ class ExportDialog(QDialog):
         self.invert = QCheckBox("Inverti scala di grigi")
         self.invert.setChecked(invert)
         wl.addWidget(self.invert)
+        self.orientation = orientation
+        self.apply_orient = QCheckBox("Applica rotazione/specchiatura della finestra")
+        self.apply_orient.setChecked(orientation is not None)
+        self.apply_orient.setVisible(orientation is not None)
+        wl.addWidget(self.apply_orient)
         self.win_box = QWidget()
         self.win_box.setLayout(wl)
         form.addRow("Finestra:", self.win_box)
@@ -264,4 +286,5 @@ class ExportDialog(QDialog):
     def options(self) -> dict:
         return dict(fmt=self.fmt.currentData(), out_dir=self.folder.path(),
                     window=self.window if self.win_current.isChecked() else None,
-                    invert=self.invert.isChecked())
+                    invert=self.invert.isChecked(),
+                    orientation=self.orientation if self.apply_orient.isChecked() else None)

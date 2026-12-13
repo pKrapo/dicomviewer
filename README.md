@@ -36,9 +36,19 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
     parassiali; ruotando in due viste diverse si ottengono piani doppio obliqui;
   - *Piani standard* riporta tutto all'inizio;
   - **Slab** regolabile (media, MIP, MinIP), tre layout, doppio clic per ingrandire una vista.
+- **Orientamento** (menu *Orientamento*, pulsante nella barra, clic destro): rotazione di
+  90° (`]` orario, `[` antiorario), 180°, specchiatura destra/sinistra (`H`) e su/giù (`V`),
+  rotazione libera col mouse (strumento *Ruota*, `T`, con "calamita" ogni 45°) o con un
+  angolo preciso. Le specchiature sono sempre rispetto allo schermo. Lettere di
+  orientamento, linee di riferimento, localizzatore e valori HU seguono la rotazione;
+  `Maiusc+R` ripristina. Funziona anche su ogni vista dell'MPR: le serie create da una
+  vista ruotata/specchiata mantengono quell'orientamento.
 - **Nuove serie dall'MPR** (*Crea serie…* nella barra MPR o clic destro su una vista): piano
   della vista (anche obliquo), estensione (tutto il volume o un intervallo attorno al
   mirino), distanza fra le immagini, spessore con media/MIP/MinIP, dimensione pixel.
+  Mentre la finestra *Crea serie* è aperta, le viste MPR mostrano l'**anteprima del volume**:
+  una linea per ogni immagine prevista e il riquadro dell'area, aggiornati dal vivo se si
+  cambiano i parametri o si sposta/ruota il mirino.
   La serie viene salvata come **DICOM** (stesso paziente e studio, con geometria completa:
   si apre in qualsiasi PACS) e aggiunta all'elenco; facoltativamente anche come
   PNG, JPEG, TIFF, BMP o volume NumPy.

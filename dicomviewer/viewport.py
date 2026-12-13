@@ -5,8 +5,9 @@ from typing import Optional
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QImage, QPainter, QPen
-from PySide6.QtWidgets import QMenu, QWidget
+from PySide6.QtGui import (QAction, QColor, QFont, QImage, QPainter, QPainterPath, QPen,
+                           QPolygonF, QTransform)
+from PySide6.QtWidgets import QInputDialog, QMenu, QWidget
 
 from .processing import ImageFilter, available_filters
 from .series import Series
@@ -36,6 +37,32 @@ def _orientation_letter(v: np.ndarray) -> str:
     return out
 
 
+def ask_rotation(parent, current: float) -> Optional[float]:
+    value, ok = QInputDialog.getDouble(parent, "Rotazione libera",
+                                       "Angolo in gradi (positivo = orario):",
+                                       current, -360.0, 360.0, 1)
+    return value if ok else None
+
+
+def add_orientation_actions(menu: QMenu, target) -> None:
+    """Voci di orientamento per un oggetto con rotate_by / flip_* / set_rotation."""
+    menu.addAction("Ruota 90° in senso orario\t]", lambda: target.rotate_by(90))
+    menu.addAction("Ruota 90° in senso antiorario\t[", lambda: target.rotate_by(-90))
+    menu.addAction("Ruota 180°", lambda: target.rotate_by(180))
+    menu.addSeparator()
+    menu.addAction("Specchia destra/sinistra\tH", target.flip_horizontal)
+    menu.addAction("Specchia su/giù\tV", target.flip_vertical)
+    menu.addSeparator()
+
+    def free():
+        v = ask_rotation(target, getattr(target, "rotation", 0.0))
+        if v is not None:
+            target.set_rotation(v)
+
+    menu.addAction("Rotazione libera…", free)
+    menu.addAction("Ripristina orientamento", target.reset_orientation)
+
+
 class Viewport(QWidget):
     activated = Signal(object)  # self
     sliceChanged = Signal(object)  # self (solo per cambi fatti dall'utente)
@@ -60,6 +87,10 @@ class Viewport(QWidget):
         self.zoom = 1.0  # rispetto al "fit"
         self.pan = QPointF(0, 0)
         self.invert = False
+        # orientamento di visualizzazione: prima la specchiatura, poi la rotazione (gradi, orari)
+        self.rotation = 0.0
+        self.flip_h = False
+        self.flip_v = False
         self.active = False
         self.linked = True  # partecipa alla sincronizzazione
         self.show_overlay = True
@@ -82,6 +113,7 @@ class Viewport(QWidget):
     def set_series(self, series: Optional[Series], index: Optional[int] = None) -> None:
         self.series = series
         self.zoom, self.pan = 1.0, QPointF(0, 0)
+        self.rotation, self.flip_h, self.flip_v = 0.0, False, False
         self._qimage_key = None
         self.sync_pos = None
         if series is not None and len(series):
@@ -113,8 +145,35 @@ class Viewport(QWidget):
         self.center, self.width_ = center, max(1.0, width)
         self.update()
 
+    # ---------------------------------------------------------- orientamento
+    def has_orientation(self) -> bool:
+        return bool(self.rotation % 360 or self.flip_h or self.flip_v)
+
+    def set_rotation(self, degrees: float) -> None:
+        self.rotation = ((degrees + 180.0) % 360.0) - 180.0  # in (-180, 180]
+        if abs(self.rotation + 180) < 1e-9:
+            self.rotation = 180.0
+        self.update()
+
+    def rotate_by(self, degrees: float) -> None:
+        self.set_rotation(self.rotation + degrees)
+
+    def flip_horizontal(self) -> None:
+        """Specchia destra/sinistra rispetto allo schermo (anche se l'immagine è ruotata)."""
+        self.flip_h = not self.flip_h
+        self.set_rotation(-self.rotation)
+
+    def flip_vertical(self) -> None:
+        self.flip_v = not self.flip_v
+        self.set_rotation(-self.rotation)
+
+    def reset_orientation(self) -> None:
+        self.rotation, self.flip_h, self.flip_v = 0.0, False, False
+        self.update()
+
     def reset_view(self) -> None:
         self.zoom, self.pan = 1.0, QPointF(0, 0)
+        self.rotation, self.flip_h, self.flip_v = 0.0, False, False
         if self.series is not None:
             self.center, self.width_ = self.series.default_window()
         self.update()
@@ -168,14 +227,32 @@ class Viewport(QWidget):
         return qimg
 
     def _image_rect(self, qimg: QImage) -> QRectF:
-        """Rettangolo di destinazione rispettando il pixel spacing."""
+        """Rettangolo dell'immagine (prima della rotazione) rispettando il pixel spacing."""
         sy, sx = self.series.pixel_spacing if self.series else (1.0, 1.0)
         w_mm, h_mm = qimg.width() * sx, qimg.height() * sy
-        fit = min(self.width() / w_mm, self.height() / h_mm) * self.zoom
+        # l'immagine ruotata deve stare tutta nella finestra
+        a = np.radians(self.rotation)
+        bw = abs(w_mm * np.cos(a)) + abs(h_mm * np.sin(a))
+        bh = abs(w_mm * np.sin(a)) + abs(h_mm * np.cos(a))
+        fit = min(self.width() / bw, self.height() / bh) * self.zoom
         w, h = w_mm * fit, h_mm * fit
         cx = self.width() / 2 + self.pan.x()
         cy = self.height() / 2 + self.pan.y()
         return QRectF(cx - w / 2, cy - h / 2, w, h)
+
+    def _transform(self, rect: QRectF) -> QTransform:
+        """Da coordinate del rettangolo immagine a coordinate schermo (rotazione + specchiatura)."""
+        c = rect.center()
+        t = QTransform()
+        t.translate(c.x(), c.y())
+        t.rotate(self.rotation)
+        t.scale(-1 if self.flip_h else 1, -1 if self.flip_v else 1)
+        t.translate(-c.x(), -c.y())
+        return t
+
+    def _screen_polygon(self, qimg: QImage) -> QPolygonF:
+        r = self._image_rect(qimg)
+        return self._transform(r).map(QPolygonF(r))
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -183,7 +260,10 @@ class Viewport(QWidget):
         qimg = self._build_qimage()
         if qimg is not None:
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-            p.drawImage(self._image_rect(qimg), qimg)
+            r = self._image_rect(qimg)
+            p.setTransform(self._transform(r))
+            p.drawImage(r, qimg)
+            p.resetTransform()
         if qimg is not None:
             self._draw_references(p, qimg)
         if self.show_overlay:
@@ -207,14 +287,22 @@ class Viewport(QWidget):
     def pixel_to_screen(self, x: float, y: float) -> QPointF:
         q = self._qimage
         r = self._image_rect(q)
-        return QPointF(r.x() + (x + 0.5) / q.width() * r.width(),
-                       r.y() + (y + 0.5) / q.height() * r.height())
+        local = QPointF(r.x() + (x + 0.5) / q.width() * r.width(),
+                        r.y() + (y + 0.5) / q.height() * r.height())
+        return self._transform(r).map(local)
 
     def screen_to_pixel(self, pos: QPointF) -> tuple[float, float]:
         q = self._qimage
         r = self._image_rect(q)
-        return ((pos.x() - r.x()) / r.width() * q.width() - 0.5,
-                (pos.y() - r.y()) / r.height() * q.height() - 0.5)
+        local = self._transform(r).inverted()[0].map(QPointF(pos))
+        return ((local.x() - r.x()) / r.width() * q.width() - 0.5,
+                (local.y() - r.y()) / r.height() * q.height() - 0.5)
+
+    def screen_direction(self, dx: float, dy: float) -> tuple[float, float]:
+        """Direzione sullo schermo → direzione nelle coordinate immagine (colonna, riga)."""
+        inv = self._transform(QRectF(0, 0, 1, 1)).inverted()[0]
+        a, b = inv.map(QPointF(0, 0)), inv.map(QPointF(dx, dy))
+        return b.x() - a.x(), b.y() - a.y()
 
     def current_plane(self):
         from .geometry import plane_of
@@ -224,7 +312,9 @@ class Viewport(QWidget):
     def _draw_references(self, p: QPainter, qimg: QImage):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        p.setClipRect(self._image_rect(qimg))
+        clip = QPainterPath()
+        clip.addPolygon(self._screen_polygon(qimg))
+        p.setClipPath(clip)
         if self.show_ref_lines:
             for (x0, y0), (x1, y1), color, label in self.ref_lines:
                 a, b = self.pixel_to_screen(x0, y0), self.pixel_to_screen(x1, y1)
@@ -276,6 +366,15 @@ class Viewport(QWidget):
         if self._pixel_value:
             bl.append(self._pixel_value)
         br = [f"W: {self.width_:.0f}  L: {self.center:.0f}", f"Zoom: {self.zoom:.2f}x"]
+        if self.has_orientation():
+            parts = []
+            if self.rotation % 360:
+                parts.append(f"Rot. {self.rotation:+.0f}°")
+            if self.flip_h:
+                parts.append("Spec. ↔")
+            if self.flip_v:
+                parts.append("Spec. ↕")
+            br.append("  ".join(parts))
         if self.filter:
             br.append(f"Filtro: {self.filter.name}")
         link_txt = "Sync ●" if self.linked else "Sync ○"
@@ -294,15 +393,22 @@ class Viewport(QWidget):
         ori = s.orientation
         if ori is not None:
             row, col = ori[:3], ori[3:]
+            sy, sx = s.pixel_spacing
+
+            def patient_dir(dx, dy):  # direzione schermo → direzione nel paziente
+                cx, cy = self.screen_direction(dx, dy)
+                return cx * row + cy * col
+
+            right, down = patient_dir(1, 0), patient_dir(0, 1)
             p.setPen(QColor(255, 210, 90))
             f2 = QFont(font)
             f2.setBold(True)
             p.setFont(f2)
             w, h = self.width(), self.height()
-            p.drawText(QRectF(0, h / 2 - 10, 24, 20), A.AlignCenter, _orientation_letter(-row))
-            p.drawText(QRectF(w - 24, h / 2 - 10, 24, 20), A.AlignCenter, _orientation_letter(row))
-            p.drawText(QRectF(w / 2 - 20, m + 14, 40, 18), A.AlignCenter, _orientation_letter(-col))
-            p.drawText(QRectF(w / 2 - 20, h - m - 32, 40, 18), A.AlignCenter, _orientation_letter(col))
+            p.drawText(QRectF(0, h / 2 - 10, 26, 20), A.AlignCenter, _orientation_letter(-right))
+            p.drawText(QRectF(w - 26, h / 2 - 10, 26, 20), A.AlignCenter, _orientation_letter(right))
+            p.drawText(QRectF(w / 2 - 20, m + 14, 40, 18), A.AlignCenter, _orientation_letter(-down))
+            p.drawText(QRectF(w / 2 - 20, h - m - 32, 40, 18), A.AlignCenter, _orientation_letter(down))
 
         # Barra di scorrimento verticale
         if len(s) > 1:
@@ -320,6 +426,9 @@ class Viewport(QWidget):
         self._drag_start = e.position()
         self._drag_button = e.button()
         self._drag_state = (self.center, self.width_, self.zoom, QPointF(self.pan), self.index)
+        c = QPointF(self.width() / 2 + self.pan.x(), self.height() / 2 + self.pan.y())
+        self._rot_start = (self.rotation, np.degrees(np.arctan2(e.position().y() - c.y(),
+                                                                e.position().x() - c.x())), c)
         if e.button() == Qt.MouseButton.RightButton:
             self._drag_start = None  # tasto destro: solo menu contestuale
             return
@@ -352,6 +461,12 @@ class Viewport(QWidget):
             self.update()
         elif mode == "scroll":
             self.set_index(idx0 + int(d.y() / 4), user=True)
+        elif mode == "rotate":
+            rot0, ang0, c = self._rot_start
+            ang = np.degrees(np.arctan2(e.position().y() - c.y(), e.position().x() - c.x()))
+            new = rot0 + ang - ang0
+            snap = round(new / 45.0) * 45.0  # "calamita" sui multipli di 45°
+            self.set_rotation(snap if abs(new - snap) < 2.0 else new)
 
     def mouseReleaseEvent(self, e):
         self._drag_start = None
@@ -389,14 +504,13 @@ class Viewport(QWidget):
         qimg = self._qimage
         if qimg is None or self.series is None:
             return
-        rect = self._image_rect(qimg)
-        if not rect.contains(pos):
+        fx, fy = self.screen_to_pixel(pos)
+        x, y = int(np.floor(fx + 0.5)), int(np.floor(fy + 0.5))
+        if not (0 <= x < qimg.width() and 0 <= y < qimg.height()):
             if self._pixel_value:
                 self._pixel_value = None
                 self.update()
             return
-        x = int((pos.x() - rect.x()) / rect.width() * qimg.width())
-        y = int((pos.y() - rect.y()) / rect.height() * qimg.height())
         try:
             img = self.series.pixels(self.index)
             v = img[y, x]
@@ -417,6 +531,8 @@ class Viewport(QWidget):
         inv = QAction("Inverti scala di grigi", menu, checkable=True, checked=self.invert)
         inv.toggled.connect(lambda v: (setattr(self, "invert", v), self.update()))
         menu.addAction(inv)
+        omenu = menu.addMenu("Orientamento")
+        add_orientation_actions(omenu, self)
         wmenu = menu.addMenu("Finestra")
         wmenu.addAction("Predefinita", lambda: self.set_window(*self.series.default_window())
                         if self.series else None)

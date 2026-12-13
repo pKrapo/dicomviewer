@@ -18,11 +18,11 @@ from typing import Optional
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QImage, QPainter, QPen
+from PySide6.QtGui import QAction, QColor, QFont, QImage, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QLabel,
                                QMenu, QToolBar, QVBoxLayout, QWidget)
 
-from .viewport import WINDOW_PRESETS, _orientation_letter
+from .viewport import WINDOW_PRESETS, _orientation_letter, add_orientation_actions
 from .volume import Volume
 
 AX, COR, SAG = 0, 1, 2
@@ -78,6 +78,32 @@ class MPRState:
                 v /= np.linalg.norm(v)
                 self.axes[k] = (u, v)
 
+    def rotate_inplane(self, k: int, degrees: float):
+        """Ruota l'immagine della vista k sullo schermo (positivo = orario).
+
+        Cambia solo come la vista è orientata: il piano resta lo stesso.
+        """
+        t = math.radians(degrees)
+        u, v = self.axes[k]
+        self.axes[k] = (math.cos(t) * u - math.sin(t) * v, math.sin(t) * u + math.cos(t) * v)
+
+    def flip(self, k: int, horizontal: bool):
+        u, v = self.axes[k]
+        self.axes[k] = (-u, v) if horizontal else (u, -v)
+
+    def inplane_rotation(self, k: int) -> float:
+        """Rotazione sullo schermo rispetto all'orientamento standard del piano (gradi)."""
+        u, v = self.axes[k]
+        u0, v0 = STANDARD[k]
+        n = np.cross(u, v)
+        # porta l'asse standard sul piano attuale e misura l'angolo fra le due "destre"
+        ref = u0 - np.dot(u0, n) * n
+        if np.linalg.norm(ref) < 1e-6:
+            ref = v0 - np.dot(v0, n) * n
+            ref = np.cross(ref, n)
+        ref /= np.linalg.norm(ref)
+        return math.degrees(math.atan2(float(np.dot(ref, v)), float(np.dot(ref, u))))
+
     def tilt(self, k: int) -> float:
         """Angolo (gradi) fra la normale attuale e quella standard."""
         n0 = np.cross(*STANDARD[k])
@@ -89,6 +115,32 @@ class MPRState:
             return NAMES[k]
         prefix = {AX: "Parassiale", COR: "Paracoronale", SAG: "Parasagittale"}[k]
         return f"{prefix} ({t:.0f}°)"
+
+
+class _ViewOrientation:
+    """Adattatore: rende una vista MPR compatibile con le azioni di orientamento."""
+
+    def __init__(self, view: "MPRView"):
+        self.view = view
+
+    @property
+    def rotation(self) -> float:
+        return self.view.st.inplane_rotation(self.view.k)
+
+    def rotate_by(self, deg: float):
+        self.view.ctrl.rotate_view(self.view, deg)
+
+    def set_rotation(self, deg: float):
+        self.view.ctrl.rotate_view(self.view, deg - self.rotation)
+
+    def flip_horizontal(self):
+        self.view.ctrl.flip_view(self.view, True)
+
+    def flip_vertical(self):
+        self.view.ctrl.flip_view(self.view, False)
+
+    def reset_orientation(self):
+        self.view.ctrl.reset_view_orientation(self.view)
 
 
 class MPRView(QWidget):
@@ -197,6 +249,8 @@ class MPRView(QWidget):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         p.drawImage(self._rect(), img)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self.ctrl.preview is not None:
+            self._draw_preview(p)
         if self.ctrl.show_lines:
             self._draw_crosshair(p)
         self._draw_overlay(p)
@@ -204,6 +258,72 @@ class MPRView(QWidget):
         p.setPen(pen)
         p.drawRect(self.rect().adjusted(1, 1, -2, -2))
         p.end()
+
+    def _draw_preview(self, p: QPainter):
+        """Disegna le slice della serie che si sta pianificando."""
+        plan = self.ctrl.preview
+        nx = self.st.normal(self.k)
+        pn = plan.normal
+        a0 = plan.corner_uv[0] - plan.pixel / 2
+        b0 = plan.corner_uv[1] - plan.pixel / 2
+        a1, b1 = a0 + plan.width * plan.pixel, b0 + plan.height * plan.pixel
+        offs = np.array([a * plan.u + b * plan.v
+                         for a, b in ((a0, b0), (a1, b0), (a1, b1), (a0, b1))])
+        pos = np.asarray(plan.positions)
+        color = QColor(0, 200, 255)
+        p.save()
+        if abs(float(np.dot(nx, pn))) > 0.98:
+            # stessa direzione della vista: mostra il campo dell'immagine
+            poly = QPolygonF([self.to_screen(pos[0] * pn + o) for o in offs])
+            pen = QPen(color, 1.5, Qt.PenStyle.DashLine)
+            p.setPen(pen)
+            p.setBrush(QColor(0, 200, 255, 25))
+            p.drawPolygon(poly)
+            tl = poly.boundingRect().topLeft()
+            at = QPointF(min(max(tl.x() + 4, 8), self.width() - 180),
+                         min(max(tl.y() + 14, 52), self.height() - 50))
+            p.drawText(at, f"{len(pos)} immagini · {plan.width}×{plan.height}")
+            p.restore()
+            return
+        # altre viste: una linea per ogni slice (intersezione con il piano della vista)
+        corners = pos[:, None, None] * pn[None, None, :] + offs[None, :, :]  # K×4×3
+        dist = (corners - self.st.center) @ nx  # K×4
+        segs = []
+        for k in range(len(pos)):
+            pts = []
+            for i in range(4):
+                j = (i + 1) % 4
+                da, db = dist[k, i], dist[k, j]
+                if (da <= 0 < db) or (db <= 0 < da):
+                    t = da / (da - db)
+                    pts.append(corners[k, i] + t * (corners[k, j] - corners[k, i]))
+            segs.append((self.to_screen(pts[0]), self.to_screen(pts[1])) if len(pts) >= 2
+                        else None)
+        valid = [i for i, sg in enumerate(segs) if sg is not None]
+        if not valid:
+            p.restore()
+            return
+        # se le linee sono troppo fitte ne disegna una ogni n
+        if len(valid) > 1:
+            a, b = segs[valid[0]][0], segs[valid[-1]][0]
+            px_per_slice = math.hypot(a.x() - b.x(), a.y() - b.y()) / (len(valid) - 1)
+        else:
+            px_per_slice = 99
+        step = max(1, int(math.ceil(3.0 / max(px_per_slice, 1e-3))))
+        thin = QColor(color)
+        thin.setAlpha(110)
+        p.setPen(QPen(thin, 1))
+        for i in valid[::step]:
+            p.drawLine(*segs[i])
+        first, last = segs[valid[0]], segs[valid[-1]]
+        p.setPen(QPen(color, 2))
+        p.drawLine(*first)
+        p.drawLine(*last)
+        p.drawLine(first[0], last[0])
+        p.drawLine(first[1], last[1])
+        p.drawText(first[0] + QPointF(4, -4), "1")
+        p.drawText(last[0] + QPointF(4, -4), str(valid[-1] + 1))
+        p.restore()
 
     def _draw_crosshair(self, p: QPainter):
         c = self.to_screen(self.st.center)
@@ -292,12 +412,16 @@ class MPRView(QWidget):
         mode = hit if hit != "none" else {
             Qt.MouseButton.MiddleButton: "pan"
         }.get(e.button(), self.ctrl.mouse_mode)
+        if mode == "spin_tool":
+            mode = "spin"
         c = self.to_screen(self.st.center)
-        self._drag = dict(mode=mode, j=j, start=pos, last=pos,
+        vc = self._rect().center()  # rotazione libera attorno al centro della vista
+        self._drag = dict(mode=mode, j=j, start=pos, last=pos, vc=vc,
+                          spin=math.atan2(pos.y() - vc.y(), pos.x() - vc.x()),
                           angle=math.atan2(pos.y() - c.y(), pos.x() - c.x()),
                           wl=(self.ctrl.wl_center, self.ctrl.wl_width), zoom=self.zoom,
                           pan=QPointF(self.pan))
-        if mode in ("center", "rotate", "translate", "scroll"):
+        if mode in ("center", "rotate", "translate", "scroll", "spin"):
             self.ctrl.interacting = True
 
     def mouseMoveEvent(self, e):
@@ -344,6 +468,11 @@ class MPRView(QWidget):
             self.update()
         elif mode == "scroll":
             self.move_along_normal(-step.y() * mm)
+        elif mode == "spin":
+            vc = dr["vc"]
+            ang = math.atan2(pos.y() - vc.y(), pos.x() - vc.x())
+            self.ctrl.rotate_view(self, math.degrees(ang - dr["spin"]))
+            dr["spin"] = ang
         dr["last"] = pos
 
     def mouseReleaseEvent(self, e):
@@ -397,6 +526,8 @@ class MPRView(QWidget):
         lines.toggled.connect(c.lines_check.setChecked)
         menu.addAction(lines)
         menu.addSeparator()
+        omenu = menu.addMenu("Orientamento della vista")
+        add_orientation_actions(omenu, _ViewOrientation(self))
         menu.addAction("Adatta alla finestra", lambda: (self.fit(), self.update()))
         menu.addAction("Piani standard", c.reset)
         menu.exec(e.globalPos())
@@ -442,6 +573,7 @@ class MPRWidget(QWidget):
     """Scheda MPR: barra strumenti + tre viste."""
 
     createSeriesRequested = Signal()
+    geometryChanged = Signal()
     saveImageRequested = Signal(object)  # MPRView
 
     def __init__(self, volume: Volume, parent=None):
@@ -453,6 +585,7 @@ class MPRWidget(QWidget):
         self.invert = False
         self.show_lines = True
         self.interacting = False
+        self.preview = None  # MPRSeriesPlan mostrato come anteprima
         self.mouse_mode = "window"
         s = volume.series
         self.wl_center, self.wl_width = s.default_window()
@@ -568,12 +701,37 @@ class MPRWidget(QWidget):
 
     def geometry_changed(self):
         self.update_views()
+        self.geometryChanged.emit()
 
     def reset(self):
         self.state.reset()
         for v in self.views:
             v.fit()
+        self.geometry_changed()
+
+    def set_preview(self, plan):
+        self.preview = plan
         self.update_views()
+
+    # orientamento delle singole viste
+    def rotate_view(self, view: "MPRView", degrees: float):
+        self.state.rotate_inplane(view.k, degrees)
+        self.geometry_changed()
+
+    def flip_view(self, view: "MPRView", horizontal: bool):
+        self.state.flip(view.k, horizontal)
+        self.geometry_changed()
+
+    def reset_view_orientation(self, view: "MPRView"):
+        """Riporta la vista all'orientamento standard mantenendo il piano."""
+        k = view.k
+        u, v = self.state.axes[k]
+        n = np.cross(u, v)
+        n0 = np.cross(*STANDARD[k])
+        if np.dot(n, n0) < 0:  # era specchiata: annulla la specchiatura
+            self.state.flip(k, True)
+        self.state.rotate_inplane(k, -self.state.inplane_rotation(k))
+        self.geometry_changed()
 
     def set_window(self, c: float, w: float):
         self.wl_center, self.wl_width = c, max(1.0, w)
