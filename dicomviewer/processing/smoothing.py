@@ -1,8 +1,9 @@
-"""Filtro di esempio (smoothing gaussiano 3x3), utile per provare la pipeline
-finché il denoiser vero non è pronto."""
+"""Filtro di esempio (smoothing gaussiano 3x3), utile per provare il pannello
+nella versione base, dove il denoiser non c'è. Nella versione Denoise non compare."""
 import numpy as np
 
-from . import ImageFilter, register_filter
+from . import ImageFilter
+from .pipeline import CAT_OTHER, ProcessingStep, register_step
 
 
 class GaussianSmooth(ImageFilter):
@@ -17,4 +18,9 @@ class GaussianSmooth(ImageFilter):
         return (k[0] * h[:-2] + k[1] * h[1:-1] + k[2] * h[2:]).astype(np.float32)
 
 
-register_filter(GaussianSmooth())
+register_step(ProcessingStep(
+    key="smoothing_demo", label="Smoothing gaussiano (demo)", short="Smoothing",
+    category=CAT_OTHER, order=60, only_if_alone=True,
+    run=lambda img, series, stride, strength: GaussianSmooth().apply(img, series, 0),
+    tooltip="Filtro dimostrativo 3×3, utile solo per provare il pannello.",
+))

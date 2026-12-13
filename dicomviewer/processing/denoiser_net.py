@@ -17,7 +17,6 @@ import sys
 
 import numpy as np
 
-from . import register_filter
 from .denoiser import CachedFilter, pd_merge, pd_split
 
 try:
@@ -73,7 +72,25 @@ class NetDenoiser(CachedFilter):
         return net_denoise(img, stride)
 
 
+def net_step(img, stride, strength):
+    """Rete con intensità regolabile: 1 = uscita della rete, 0 = immagine originale."""
+    out = net_denoise(img, stride)
+    if strength >= 1:
+        return out
+    return (img + strength * (out - img)).astype(np.float32)
+
+
 if AVAILABLE:
-    register_filter(NetDenoiser("Rete neurale (sperimentale, solo RM)"))
+    from .pipeline import CAT_NOISE, ProcessingStep, Strength, register_step  # noqa: E402
+
+    register_step(ProcessingStep(
+        key="rete_nb2nb", label="Rete neurale (sperimentale)", short="Rete",
+        category=CAT_NOISE, order=51, group="rumore", modalities=("MR",), experimental=True,
+        strength=Strength(0.1, 1.0, 1.0, 0.1, label="Intensità"),
+        run=lambda img, series, stride, strength: net_step(img, stride, strength),
+        tooltip="Toglie più rumore di BM3D ma può smussare i bordi fini e,\n"
+                "su zone uniformi, creare piccole macchie false. Sperimentale.\n"
+                "Intensità: quanto del risultato della rete mescolare all'originale.",
+    ))
 else:  # pragma: no cover
     print(f"Rete di denoising non disponibile: {_IMPORT_ERROR or 'modello mancante'}")

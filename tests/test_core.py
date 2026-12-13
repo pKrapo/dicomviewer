@@ -88,10 +88,18 @@ def test_relative_sync_prior_study(studies):
     assert b.index == 12
 
 
-def test_filter_plugin_registry():
-    from dicomviewer.processing import available_filters, load_plugins
+def test_processing_step_registry():
+    from dicomviewer.processing import load_plugins
+    from dicomviewer.processing.pipeline import available_steps
 
     load_plugins()
-    f = available_filters()[0]
-    img = np.random.rand(32, 32).astype(np.float32)
-    assert f.apply(img, None, 0).shape == img.shape
+    steps = available_steps()
+    assert steps
+
+    class MR:
+        modality = "MR"
+
+    img = (np.random.rand(64, 64) * 100 + 10).astype(np.float32)
+    for s in steps:
+        v = s.strength.default if s.strength else 0.0
+        assert s.run(img, MR(), 2, v).shape == img.shape, s.key
