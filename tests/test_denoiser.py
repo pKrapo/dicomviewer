@@ -4,12 +4,12 @@ import sys
 
 import numpy as np
 import pytest
-from scipy.ndimage import gaussian_filter, label
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-pytest.importorskip("bm3d")
+pytest.importorskip("bm3d")  # solo nella versione Denoise
+from scipy.ndimage import gaussian_filter, label  # noqa: E402  (scipy arriva con bm3d)
 from dicomviewer.processing import denoiser as D  # noqa: E402
 
 RNG = np.random.default_rng(0)
