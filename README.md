@@ -73,6 +73,10 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
     piccoli;
   - *Rete neurale (sperimentale, solo RM)*: U-Net self-supervised eseguita con ONNX Runtime.
     Toglie più rumore ma può smussare bordi fini: da confrontare sempre con l'originale.
+  - *Rimozione artefatto di Gibbs (solo RM)*, anche combinata con BM3D leggera: toglie le
+    righe parallele ai bordi netti dovute al troncamento del k-space (Kellner et al. 2016),
+    che sulle T2 del midollo possono simulare una siringomielia. Lavora alla risoluzione
+    realmente acquisita, stimata dallo spettro dell'immagine.
 
   La prima immagine richiede qualche secondo, le slice vicine vengono calcolate in anticipo.
   Uso sperimentale, solo visualizzazione. `bm3d` è gratuito solo per uso non commerciale.

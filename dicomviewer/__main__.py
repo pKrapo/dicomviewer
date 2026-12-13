@@ -43,11 +43,13 @@ def selftest(folder: str, require_denoiser: bool = False) -> int:
 
             from dicomviewer.processing.denoiser import denoise_image
             from dicomviewer.processing.denoiser_net import net_denoise
+            from dicomviewer.processing.gibbs import remove_gibbs
 
             rng = np.random.default_rng(0)
             test = (rng.normal(0, 20, (96, 96)) + 100).astype(np.float32)
             for name, fn in (("BM3D", lambda: denoise_image(test, 1.0, 2, "MR")),
-                             ("rete ONNX", lambda: net_denoise(test, 2))):
+                             ("rete ONNX", lambda: net_denoise(test, 2)),
+                             ("Gibbs", lambda: remove_gibbs(test))):
                 out = fn()
                 assert out.shape == test.shape and out.std() < test.std()
                 print(f"OK  denoiser {name}")
