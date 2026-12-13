@@ -9,7 +9,7 @@ from PySide6.QtGui import (QAction, QColor, QFont, QImage, QPainter, QPainterPat
                            QPolygonF, QTransform)
 from PySide6.QtWidgets import QInputDialog, QMenu, QWidget
 
-from .processing import ImageFilter, available_filters
+from .processing import ImageFilter
 from .series import Series
 
 SERIES_MIME = "application/x-dicomviewer-series"
@@ -112,6 +112,9 @@ class Viewport(QWidget):
     mprRequested = Signal(object)  # serie
     saveImageRequested = Signal(object, bool)  # self, con le scritte?
     exportRequested = Signal(object)  # self
+    seriesChanged = Signal(object)  # self
+    processingChanged = Signal(object)  # self (elaborazioni o originale/elaborata)
+    processingPanelRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -135,6 +138,8 @@ class Viewport(QWidget):
         self.linked = True  # partecipa alla sincronizzazione
         self.show_overlay = True
         self.filter: Optional[ImageFilter] = None
+        self.processing: tuple = ()  # elaborazioni scelte dal pannello ((chiave, forza), ...)
+        self.show_original = False   # elaborazioni sospese: mostra l'immagine originale
         self.sync_pos: Optional[float] = None  # posizione "virtuale" in mm
         self.mouse_mode = "window"  # tasto sinistro: window | pan | zoom | scroll
         self._drag_start = None
@@ -163,6 +168,7 @@ class Viewport(QWidget):
         else:
             self.index = 0
         self.update()
+        self.seriesChanged.emit(self)
 
     def set_index(self, index: int, user: bool = False) -> None:
         if self.series is None or not len(self.series):
@@ -241,13 +247,13 @@ class Viewport(QWidget):
         if self.series is None or not len(self.series):
             return None
         img = self.series.pixels(self.index)
-        if self.filter is not None and img.ndim == 2:
+        if self.is_processed() and img.ndim == 2:
             img = self.filter.apply(img, self.series, self.index)
         return img
 
     def _build_qimage(self) -> Optional[QImage]:
         key = (id(self.series), self.index, self.center, self.width_, self.invert,
-               self.filter.name if self.filter else None)
+               self.filter.name if self.is_processed() else None)
         if key == self._qimage_key and self._qimage is not None:
             return self._qimage
         try:
@@ -270,7 +276,7 @@ class Viewport(QWidget):
                 buf = 255 - buf
             if self.invert:
                 buf = 255 - buf
-            ov = self._filter_overlay(buf.shape)
+            ov = self._filter_overlay(img)
             if ov is not None:  # es. mappa di incertezza della rete: rosso semitrasparente
                 a = ov * 0.6
                 rgb = np.repeat(buf[..., None].astype(np.float32), 3, axis=2)
@@ -288,16 +294,17 @@ class Viewport(QWidget):
         self._qimage, self._qimage_key = qimg, key
         return qimg
 
-    def _filter_overlay(self, shape) -> Optional[np.ndarray]:
-        """Mappa 0..1 che il filtro attivo vuole sovrapporre all'immagine, se ne ha una."""
-        fn = getattr(self.filter, "overlay", None)
-        if fn is None:
+    def _filter_overlay(self, img) -> Optional[np.ndarray]:
+        """Mappa 0..1 da sovrapporre all'immagine (mappa di incertezza della rete v2)."""
+        if not self.is_processed() or not any(k == "rete_v2_incertezza" for k, _ in self.processing):
             return None
         try:
-            ov = fn(self.series, self.index)
+            from .processing.denoiser_net2 import overlay_for
+
+            ov = overlay_for(img)
         except Exception:
             return None
-        return ov if ov is not None and ov.shape == tuple(shape) else None
+        return ov if ov is not None and ov.shape == img.shape else None
 
     def _image_rect(self, qimg: QImage) -> QRectF:
         """Rettangolo dell'immagine (prima della rotazione) rispettando il pixel spacing."""
@@ -341,6 +348,7 @@ class Viewport(QWidget):
             self._draw_references(p, qimg)
         if self.show_overlay:
             self._draw_overlay(p)
+        self._draw_processing_label(p)
         if self.series is None:
             p.setPen(QColor(110, 110, 110))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
@@ -418,6 +426,45 @@ class Viewport(QWidget):
         x, y = self.screen_to_pixel(pos)
         self.locateRequested.emit(self, plane.to_patient(x, y))
 
+    def processing_label(self) -> str:
+        """Scritta che dice se l'immagine mostrata è elaborata (vuota se non lo è)."""
+        if self.series is None or self.filter is None:
+            return ""
+        desc = self.processing_description()
+        if not desc:
+            return ""
+        if self.show_original:
+            return "ORIGINALE  (elaborazioni sospese, E)"
+        return f"IMMAGINE ELABORATA: {desc}"
+
+    def processing_description(self) -> str:
+        if self.series is None or self.filter is None:
+            return ""
+        if self.processing:
+            from .processing.pipeline import describe
+
+            return describe(self.processing, self.series)
+        return self.filter.name
+
+    def _draw_processing_label(self, p: QPainter):
+        # sempre visibile, anche con le scritte nascoste: non confondere elaborata e originale
+        text = self.processing_label()
+        if not text:
+            return
+        p.save()
+        p.setFont(overlay_font(True))
+        fm = p.fontMetrics()
+        w, h = fm.horizontalAdvance(text) + 12, fm.height() + 4
+        x = (self.width() - w) / 2
+        y = 6 + (fm.height() * 3 + 6 if self.show_overlay and self.width() < 2.6 * w else 0)
+        box = QRectF(x, y, w, h)
+        color = QColor(120, 200, 255) if self.show_original else QColor(255, 196, 0)
+        p.fillRect(box, QColor(0, 0, 0, 170))
+        p.setPen(color)
+        p.drawRect(box)
+        p.drawText(box, Qt.AlignmentFlag.AlignCenter, text)
+        p.restore()
+
     def _draw_overlay(self, p: QPainter):
         s = self.series
         if s is None:
@@ -448,8 +495,6 @@ class Viewport(QWidget):
             if self.flip_v:
                 parts.append("Spec. ↕")
             br.append("  ".join(parts))
-        if self.filter:
-            br.append(f"Filtro: {self.filter.name}")
         link_txt = "Sync ●" if self.linked else "Sync ○"
         br.append(link_txt)
 
@@ -611,14 +656,14 @@ class Viewport(QWidget):
                         if self.series else None)
         for name, (c, w) in WINDOW_PRESETS.items():
             wmenu.addAction(f"{name}  (L {c} / W {w})", lambda c=c, w=w: self.set_window(c, w))
-        fmenu = menu.addMenu("Filtro")
-        none = QAction("Nessuno", fmenu, checkable=True, checked=self.filter is None)
-        none.triggered.connect(lambda: self.set_filter(None))
-        fmenu.addAction(none)
-        for f in available_filters():
-            act = QAction(f.name, fmenu, checkable=True, checked=self.filter is f)
-            act.triggered.connect(lambda _=False, f=f: self.set_filter(f))
-            fmenu.addAction(act)
+        fmenu = menu.addMenu("Elaborazioni")
+        fmenu.addAction("Pannello elaborazioni…", self.processingPanelRequested.emit)
+        orig = QAction("Mostra originale (E)", fmenu, checkable=True, checked=self.show_original)
+        orig.setEnabled(self.filter is not None)
+        orig.toggled.connect(self.set_show_original)
+        fmenu.addAction(orig)
+        none = fmenu.addAction("Nessuna elaborazione", lambda: self.set_processing(()))
+        none.setEnabled(self.filter is not None)
         refl = QAction("Mostra linee di riferimento", menu, checkable=True,
                        checked=self.show_ref_lines)
         refl.toggled.connect(lambda v: (setattr(self, "show_ref_lines", v), self.update()))
@@ -642,8 +687,32 @@ class Viewport(QWidget):
 
     def set_filter(self, f: Optional[ImageFilter]):
         self.filter = f
+        self.processing = tuple(getattr(f, "config", ()))
+        self.show_original = False
         self._qimage_key = None
         self.update()
+        self.processingChanged.emit(self)
+
+    def set_processing(self, config) -> None:
+        """Applica una combinazione di elaborazioni ((chiave, forza), ...); () = nessuna."""
+        from .processing.pipeline import normalize, pipeline_filter
+
+        config = normalize(config)
+        if config == self.processing and (self.filter is not None) == bool(config):
+            return
+        self.set_filter(pipeline_filter(config))
+
+    def set_show_original(self, on: bool) -> None:
+        if bool(on) == self.show_original:
+            return
+        self.show_original = bool(on)
+        self._qimage_key = None
+        self.update()
+        self.processingChanged.emit(self)
+
+    def is_processed(self) -> bool:
+        """True se l'immagine mostrata passa dalle elaborazioni."""
+        return self.filter is not None and not self.show_original
 
     # ----------------------------------------------------------- drag&drop
     def dragEnterEvent(self, e):

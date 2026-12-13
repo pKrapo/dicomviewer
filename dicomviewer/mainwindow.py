@@ -275,6 +275,17 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
         self.series_dock = dock
 
+        from .processing_panel import ProcessingPanel
+
+        self.processing_panel = ProcessingPanel(lambda: self.active,
+                                                lambda: self.viewports[: self.rows * self.cols])
+        pdock = QDockWidget("Elaborazioni", self)
+        pdock.setObjectName("processing_dock")
+        pdock.setWidget(self.processing_panel)
+        pdock.setMinimumWidth(260)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, pdock)
+        self.processing_dock = pdock
+
         self._build_actions()
         self.set_layout(1, 2)
         if QSettings().value("overlay/show", True) in (False, "false"):
@@ -456,22 +467,50 @@ class MainWindow(QMainWindow):
         wl_menu.insertAction(wl_menu.actions()[2], a_def)
 
         self.proc_menu = self.menuBar().addMenu("&Elaborazione")
-        self._rebuild_processing_menu()
+        a_panel = self.processing_dock.toggleViewAction()
+        a_panel.setText("Pannello elaborazioni")
+        self.proc_menu.addAction(a_panel)
+        view_menu.addAction(a_panel)
+        self.a_original = QAction("Mostra originale (finestra attiva)", self, shortcut="E")
+        self.a_original.setToolTip("Alterna immagine elaborata e originale (E)")
+        self.a_original.triggered.connect(self._toggle_original)
+        self.proc_menu.addAction(self.a_original)
+        self.proc_menu.addSeparator()
+        self.proc_menu.addAction("Copia le elaborazioni della finestra attiva in tutte",
+                                 self._copy_processing_to_all)
+        self.proc_menu.addAction("Nessuna elaborazione (finestra attiva)",
+                                 lambda: self.active and self.active.set_processing(()))
+        self.proc_menu.addAction("Nessuna elaborazione (tutte le finestre)",
+                                 lambda: [v.set_processing(()) for v in self.viewports])
 
         help_menu = self.menuBar().addMenu("&Aiuto")
         help_menu.addAction("Comandi", self._show_help)
 
-    def _rebuild_processing_menu(self):
-        from .processing import available_filters
+    def _toggle_original(self):
+        vp = self.active
+        if vp is None or vp.filter is None:
+            return
+        on = not vp.show_original
+        targets = (self.visible_viewports() if self.processing_panel.apply_all.isChecked()
+                   else [vp])
+        for v in targets:
+            if v.filter is not None:
+                v.set_show_original(on)
 
-        self.proc_menu.clear()
-        self.proc_menu.addAction("Nessun filtro (finestra attiva)",
-                                 lambda: self.active and self.active.set_filter(None))
-        for f in available_filters():
-            self.proc_menu.addAction(f"{f.name} (finestra attiva)",
-                                     lambda f=f: self.active and self.active.set_filter(f))
-            self.proc_menu.addAction(f"{f.name} (tutte le finestre)",
-                                     lambda f=f: [v.set_filter(f) for v in self.viewports])
+    def _copy_processing_to_all(self):
+        if self.active is None:
+            return
+        for v in self.viewports:
+            if v is not self.active:
+                v.set_processing(self.active.processing)
+
+    def _on_processing_changed(self, vp):
+        if vp is self.active:
+            self.processing_panel.refresh()
+
+    def _show_processing_panel(self):
+        self.processing_dock.show()
+        self.processing_dock.raise_()
 
     def _show_help(self):
         QMessageBox.information(self, "Comandi", (
@@ -491,6 +530,7 @@ class MainWindow(QMainWindow):
             "] / [: ruota 90° orario/antiorario — H / V: specchia dx-sx / su-giù\n"
             "T: strumento Ruota (rotazione libera col mouse) — Maiusc+R: ripristina orientamento\n"
             "M: MPR della serie nella finestra attiva\n"
+            "E: alterna immagine elaborata / originale (pannello Elaborazioni a destra)\n"
             "F1–F8: preset di finestra — clic sui valori W/L (o Maiusc+W) per scriverli\n"
             "Ctrl + / Ctrl −: scritte più grandi/piccole — O: mostra/nasconde le scritte\n\n"
             "Trascina una serie dall'elenco in una finestra per visualizzarla.\n"
@@ -518,6 +558,9 @@ class MainWindow(QMainWindow):
             vp.locateRequested.connect(self._on_locate)
             vp.mprRequested.connect(self.open_mpr)
             vp.saveImageRequested.connect(self.save_viewport_image)
+            vp.seriesChanged.connect(self._on_processing_changed)
+            vp.processingChanged.connect(self._on_processing_changed)
+            vp.processingPanelRequested.connect(self._show_processing_panel)
             vp.exportRequested.connect(self._export_viewport)
             vp.mouse_mode = self._mouse_mode()
             vp.show_overlay = getattr(self, "_overlay", True)
@@ -568,6 +611,7 @@ class MainWindow(QMainWindow):
         self.active = vp
         vp.active = True
         vp.update()
+        self.processing_panel.refresh()
         if vp.series:
             self.statusBar().showMessage(vp.series.label())
         self.update_references()

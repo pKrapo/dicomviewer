@@ -5,8 +5,9 @@ rete v1 (Neighbor2Neighbor, solo RM), che sul fantoccio uniforme creava macchie 
 - TC: addestrata in modo supervisionato su coppie reali dose piena / bassa dose
   (Mayo Clinic LDCT, TCIA/IDC, licenza CC BY 4.0): impara il rumore TC vero;
 - RM: addestrata su volumi pubblici (BraTS, MSD Task01) con rumore Rician noto;
-- ingresso a 3 slice (z-d, z, z+d): può usare le slice vicine; se non servono o
-  mancano si passa 3 volte la slice corrente;
+- ingresso a 3 slice (z-d, z, z+d). Nei test le slice vicine non miglioravano il
+  risultato (slice spesse in RM, rumore correlato tra slice in TC): il viewer passa
+  3 volte la slice corrente;
 - seconda uscita: deviazione standard stimata dell'errore in ogni pixel
   (incertezza). Il filtro "con mappa di incertezza" colora in rosso le zone in
   cui la rete è poco sicura: lì conviene guardare l'immagine originale.
@@ -21,8 +22,10 @@ from typing import Optional
 
 import numpy as np
 
-from . import register_filter
-from .denoiser import CachedFilter, pd_merge, pd_split
+import threading
+from collections import OrderedDict
+
+from .denoiser import pd_merge, pd_split
 
 try:
     import onnxruntime as _ort
@@ -33,8 +36,6 @@ else:
     _IMPORT_ERROR = ""
 
 MODELS = {"CT": "rete2_ct.onnx", "MR": "rete2_mr.onnx"}
-# Uso delle slice vicine per modalità (deciso dai test: in TC non migliorano il risultato).
-USE_NEIGHBORS = {"CT": False, "MR": False}
 # Forza per modalità: in RM a forza piena i dettagli di 1-2 pixel si attenuano
 # (conservati ~60%); a 0,6 il dettaglio è come la rete v1 ma senza macchie false.
 STRENGTH = {"CT": 1.0, "MR": 0.6}
@@ -103,20 +104,6 @@ def net2_denoise(slices: np.ndarray, modality: str, stride: int = 1,
     return np.where(valid, out, img).astype(np.float32), np.where(valid, unc, 0).astype(np.float32)
 
 
-def neighbor_step(series) -> int:
-    """Distanza (in indici) delle slice vicine: circa uno spessore di strato, così le
-    slice sovrapposte (es. 0,625 mm ogni 0,312 mm) non portano lo stesso rumore."""
-    try:
-        pos = series.slice_positions()
-        th = float(getattr(series, "slice_thickness", 0) or 0)
-        if pos is None or len(pos) < 3 or th <= 0:
-            return 1
-        sp = float(np.median(np.abs(np.diff(pos))))
-        return int(np.clip(round(th / sp), 1, 3)) if sp > 0 else 1
-    except Exception:
-        return 1
-
-
 # Soglie dell'overlay (multipli dell'incertezza mediana della slice). In TC l'osso ha
 # sempre un'incertezza in HU più alta dei tessuti molli: soglia più alta per non
 # colorare tutto l'osso.
@@ -134,66 +121,65 @@ def overlay_from_uncertainty(unc: np.ndarray, valid: np.ndarray, modality: str =
     return np.clip((r - a) / (b - a), 0, 1).astype(np.float32) * valid
 
 
-class Net2Denoiser(CachedFilter):
-    def __init__(self, name: str, gibbs: bool = False, overlay: bool = False,
-                 modalities=("CT", "MR")):
-        super().__init__(name)
-        self.gibbs = gibbs
-        self.show_overlay = overlay
-        self.modalities = modalities
-        self._unc: dict = {}
 
-    def _modality(self, series) -> str:
-        return (getattr(series, "modality", "") or "").upper()
+# ------------------------------------------------------------ mappa di incertezza
+# La rete calcola l'incertezza insieme all'immagine; il viewport la ritrova a partire
+# dall'immagine elaborata (impronta dei valori), perché l'elaborazione non conosce la finestra.
+_OVERLAYS: "OrderedDict[tuple, np.ndarray]" = OrderedDict()
+_OV_LOCK = threading.Lock()
+MAX_OVERLAYS = 256  # come la cache delle slice elaborate
 
-    def _compute(self, series, index):
-        img = series.pixels(index)
-        mod = self._modality(series)
-        if mod not in self.modalities or not AVAILABLE.get(mod) or img.ndim != 2:
-            return img
-        sid = id(series)
-        if sid not in self._strides:
-            from .denoiser import choose_stride
-            self._strides[sid] = choose_stride(series, img.shape) if mod == "MR" else 1
-        d = neighbor_step(series)
-        idx = [index, index, index]
-        if USE_NEIGHBORS.get(mod) and len(series) >= 3:
-            idx = [max(index - d, 0), index, min(index + d, len(series) - 1)]
-        sl = []
-        for i in idx:
-            a = img if i == index else series.pixels(i)
-            sl.append(a if a.shape == img.shape else img)
-        sl = np.stack(sl).astype(np.float32)
-        if self.gibbs and mod == "MR":
-            from .gibbs import remove_gibbs
-            sl = np.stack([remove_gibbs(a) for a in sl])
-        out, unc = net2_denoise(sl, mod, self._strides[sid])
-        if self.show_overlay:
-            valid = img > -500 if mod == "CT" else img > img.min()  # TC: solo il corpo
-            with self._lock:
-                self._unc[self._key(series, index)] = (overlay_from_uncertainty(unc, valid, mod) * 255).astype(np.uint8)
-                while len(self._unc) > 128:
-                    self._unc.pop(next(iter(self._unc)))
-        return out
 
-    def overlay(self, series, index) -> Optional[np.ndarray]:
-        """Mappa 0..1 da disegnare sopra l'immagine (solo per il filtro con incertezza)."""
-        if not self.show_overlay or series is None:
-            return None
-        key = self._key(series, index)
-        with self._lock:
-            m = self._unc.get(key)
-        if m is None:  # uscita dalla cache delle mappe: ricalcolo
-            self._store(key, self._compute(series, index))
-            with self._lock:
-                m = self._unc.get(key)
-        return None if m is None else m.astype(np.float32) / 255.0
+def _fingerprint(img: np.ndarray) -> tuple:
+    sample = np.ascontiguousarray(img[::7, ::7], np.float32)
+    return img.shape, hash(sample.tobytes())
+
+
+def overlay_for(img: np.ndarray) -> Optional[np.ndarray]:
+    """Mappa 0..1 dell'incertezza per un'immagine prodotta dalla rete v2 (se in memoria)."""
+    with _OV_LOCK:
+        m = _OVERLAYS.get(_fingerprint(img))
+    return None if m is None else m.astype(np.float32) / 255.0
+
+
+def run_step(img, series, stride, strength, keep_overlay=False):
+    mod = (getattr(series, "modality", "") or "").upper()
+    if mod not in MODELS or not AVAILABLE.get(mod) or img.ndim != 2:
+        return img
+    out, unc = net2_denoise(np.stack([img] * 3), mod, stride, strength)
+    if keep_overlay:
+        valid = img > -500 if mod == "CT" else img > img.min()  # TC: solo il corpo
+        m = (overlay_from_uncertainty(unc, valid, mod) * 255).astype(np.uint8)
+        with _OV_LOCK:
+            _OVERLAYS[_fingerprint(out)] = m
+            while len(_OVERLAYS) > MAX_OVERLAYS:
+                _OVERLAYS.popitem(last=False)
+    return out
 
 
 if any(AVAILABLE.values()):
-    register_filter(Net2Denoiser("Rete neurale v2 (sperimentale)"))
-    register_filter(Net2Denoiser("Rete neurale v2 + mappa di incertezza", overlay=True))
-    if AVAILABLE.get("MR"):
-        register_filter(Net2Denoiser("Gibbs + rete neurale v2 (solo RM)", gibbs=True, modalities=("MR",)))
+    from .pipeline import CAT_NOISE, ProcessingStep, Strength, register_step  # noqa: E402
+
+    _mods = tuple(m for m in MODELS if AVAILABLE[m])
+    _strength = Strength(0.1, 1.0, STRENGTH["CT"], 0.1, label="Intensità",
+                         defaults={m: STRENGTH[m] for m in MODELS})
+    _tip = ("Rete addestrata su TC vere a dose piena e bassa dose (Mayo LDCT) e su RM\n"
+            "pubbliche (BraTS). Nei test toglie più rumore di BM3D senza macchie false.\n"
+            "Intensità: quanto del risultato mescolare all'originale (consigliata 1,0 in TC,\n"
+            "0,6 in RM: oltre, in RM i dettagli di 1-2 pixel si attenuano). Sperimentale.")
+    register_step(ProcessingStep(
+        key="rete_v2", label="Rete neurale v2", short="Rete v2",
+        category=CAT_NOISE, order=51, group="rumore", modalities=_mods, experimental=True,
+        strength=_strength, tooltip=_tip,
+        run=lambda img, series, stride, strength: run_step(img, series, stride, strength),
+    ))
+    register_step(ProcessingStep(
+        key="rete_v2_incertezza", label="Rete neurale v2 + mappa di incertezza", short="Rete v2 + incertezza",
+        category=CAT_NOISE, order=52, group="rumore", modalities=_mods, experimental=True,
+        strength=_strength,
+        tooltip=_tip + "\nIn rosso le zone dove la rete stima di poter sbagliare di più:\n"
+                       "lì conviene guardare l'immagine originale.",
+        run=lambda img, series, stride, strength: run_step(img, series, stride, strength, True),
+    ))
 else:  # pragma: no cover
     print(f"Rete v2 non disponibile: {_IMPORT_ERROR or 'modelli mancanti'}")

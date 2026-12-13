@@ -71,35 +71,31 @@ def test_overlay_map():
     assert m[25, 25] == 1 and m[0, 0] == 0
 
 
-def test_neighbor_step():
-    class S:
-        slice_thickness = 0.625
+def test_steps_registered_with_modality_defaults():
+    from dicomviewer.processing.pipeline import get_step
 
-        def slice_positions(self):
-            return np.arange(10) * 0.3125
-
-    assert N.neighbor_step(S()) == 2
+    s = get_step("rete_v2")
+    assert s is not None and get_step("rete_v2_incertezza") is not None
+    assert s.strength.default_for("CT") == 1.0 and s.strength.default_for("MR") == 0.6
 
 
-def test_filter_only_ct_mr_and_overlay():
-    f = N.Net2Denoiser("t", overlay=True)
+class _S:
+    def __init__(self, modality):
+        self.modality = modality
 
-    class Inst:
-        path, frame = "x", 0
 
-    class S:
-        modality = "OT"
-        instances = [Inst()]
-        slice_thickness = 0
+def test_step_only_ct_mr_and_overlay():
+    img = np.zeros((32, 32), np.float32)
+    assert N.run_step(img, _S("OT"), 1, 1.0, True) is img
+    _, noisy = _ct()
+    out = N.run_step(noisy, _S("CT"), 3, 1.0, True)
+    ov = N.overlay_for(out)
+    assert ov is not None and ov.shape == out.shape and 0 <= ov.min() and ov.max() <= 1
+    assert N.overlay_for(noisy) is None
 
-        def pixels(self, i):
-            return np.zeros((32, 32), np.float32)
 
-        def slice_positions(self):
-            return None
-
-        def __len__(self):
-            return 1
-
-    s = S()
-    assert f._compute(s, 0) is not None and f.overlay(s, 0) is None
+def test_strength_blends_with_original():
+    noisy = (100 + RNG.normal(0, 10, (128, 128))).astype(np.float32)
+    full, _ = N.net2_denoise(np.stack([noisy] * 3), "MR", 1, 1.0)
+    half, _ = N.net2_denoise(np.stack([noisy] * 3), "MR", 1, 0.5)
+    assert np.allclose(half, noisy + 0.5 * (full - noisy), atol=1e-3)

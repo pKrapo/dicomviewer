@@ -1,22 +1,13 @@
-"""Pipeline di elaborazione immagini (punto di aggancio per il denoiser).
+"""Elaborazioni delle immagini (denoiser, correzione artefatti, ...).
 
-Per aggiungere il denoiser basta creare una classe che eredita da
-`ImageFilter` e registrarla con `register_filter`, ad esempio in
-`dicomviewer/processing/denoiser.py`:
+Il modo consigliato per aggiungere un'elaborazione è registrare un
+`ProcessingStep` (vedi `dicomviewer/processing/pipeline.py`): comparirà da solo
+nel pannello "Elaborazioni", combinabile con le altre, con cursore di forza se
+serve e disattivato per le modalità a cui non si applica. Il nome del nuovo
+modulo va aggiunto a PLUGIN_MODULES qui sotto.
 
-    from dicomviewer.processing import ImageFilter, register_filter
-
-    class MyDenoiser(ImageFilter):
-        name = "Denoiser AI"
-
-        def apply(self, image, series, index):
-            return model.predict(image)   # stesso shape, float32
-
-    register_filter(MyDenoiser())
-
-e aggiungendo "denoiser" a PLUGIN_MODULES qui sotto.
-Il filtro comparirà automaticamente nel menu "Elaborazione" e potrà essere
-attivato per ogni finestra in modo indipendente.
+Per compatibilità, anche un `ImageFilter` registrato con `register_filter`
+compare nel pannello (nel riquadro "Altro").
 """
 from __future__ import annotations
 

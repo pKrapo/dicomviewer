@@ -22,10 +22,12 @@ def _dark_palette(app):
 def selftest(folder: str, require_denoiser: bool = False) -> int:
     """Verifica senza GUI: importa `folder` e decodifica un'immagine per serie."""
     from dicomviewer.loader import load_studies
-    from dicomviewer.processing import available_filters, load_plugins
+    from dicomviewer.processing import load_plugins
+    from dicomviewer.processing.pipeline import available_steps
 
     load_plugins()
-    print("Filtri:", [f.name for f in available_filters()])
+    steps = available_steps()
+    print("Elaborazioni:", [s.label for s in steps])
     studies = load_studies(folder)
     ok = True
     for st in studies:
@@ -41,6 +43,8 @@ def selftest(folder: str, require_denoiser: bool = False) -> int:
         try:
             import numpy as np
 
+            keys = {s.key for s in steps}
+            assert {"bm3d", "gibbs", "rete_v2", "rete_v2_incertezza"} <= keys, f"elaborazioni mancanti: {keys}"
             from dicomviewer.processing.denoiser import denoise_image
             from dicomviewer.processing.denoiser_net2 import net2_denoise
             from dicomviewer.processing.gibbs import remove_gibbs
@@ -72,7 +76,7 @@ def selftest(folder: str, require_denoiser: bool = False) -> int:
         except Exception as exc:
             ok = False
             print(f"ERR esportazione {ext}: {exc}")
-    return 0 if ok and studies and available_filters() else 1
+    return 0 if ok and studies and steps else 1
 
 
 def main() -> int:

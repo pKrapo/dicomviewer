@@ -74,22 +74,29 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
   livello e ampiezza esatti. Funziona anche nell'MPR.
 - Finestra/livello (preset TC F2–F8), zoom, pan, inversione, valore HU sotto il cursore,
   marcatori di orientamento, miniature delle serie.
+- **Pannello Elaborazioni** (a destra, sempre visibile; si chiude e si riapre da
+  *Elaborazione → Pannello elaborazioni*): una casella per ogni elaborazione, combinabili.
+  L'ordine di applicazione è fisso e sensato (prima la correzione degli artefatti, poi la
+  riduzione del rumore) e i denoiser si escludono a vicenda. Le voci non adatte alla serie
+  (es. *solo RM* su una TC) sono disattivate. Le scelte valgono per la finestra attiva o,
+  con *Applica a tutte le finestre*, per tutte. `E` alterna immagine elaborata e originale;
+  sull'immagine compare sempre la scritta **IMMAGINE ELABORATA: …** (o **ORIGINALE**).
 - **Versione "Denoise"** (build separata `DicomViewerDenoise`, il viewer di base non cambia):
-  nel menu *Elaborazione* aggiunge
-  - *Riduzione rumore BM3D* (leggera / standard): stima da sola il rumore di ogni immagine,
-    tiene conto del rumore "a grana" delle immagini ingrandite in ricostruzione e non tocca i
-    pixel fuori dal campo di vista; in TC la forza è limitata per non appiattire i dettagli
-    piccoli;
+  nel pannello Elaborazioni aggiunge
+  - *Riduzione rumore BM3D* con cursore di forza (0,5 = leggera, 1,0 = standard): stima da
+    sola il rumore di ogni immagine, tiene conto del rumore "a grana" delle immagini
+    ingrandite in ricostruzione e non tocca i pixel fuori dal campo di vista; in TC la forza
+    è limitata a 0,6 per non appiattire i dettagli piccoli;
   - *Rete neurale v2 (sperimentale)*, per TC e RM: piccola U-Net eseguita con ONNX Runtime.
     In TC è addestrata su coppie reali dose piena / bassa dose (Mayo Clinic LDCT, CC BY 4.0),
     in RM su volumi pubblici BraTS con rumore noto. Nei test toglie più rumore di BM3D senza
-    creare macchie false e conserva noduli e tumori veri; in RM lavora a forza 0,6 per non
-    attenuare i dettagli di 1-2 pixel. Da confrontare sempre con l'originale.
+    creare macchie false e conserva noduli e tumori veri. Intensità iniziale 1,0 in TC e 0,6
+    in RM (oltre, in RM i dettagli di 1-2 pixel si attenuano). Da confrontare sempre con
+    l'originale.
   - *Rete neurale v2 + mappa di incertezza*: come sopra, e colora in rosso le zone dove la
     rete stessa stima di poter sbagliare di più (es. osso molto denso, bordi del liquor):
     lì conviene guardare l'immagine originale.
-  - *Gibbs + rete neurale v2 (solo RM)*: rimozione del ringing seguita dalla rete.
-  - *Rimozione artefatto di Gibbs (solo RM)*, anche combinata con BM3D leggera: toglie le
+  - *Rimozione artefatto di Gibbs (solo RM)*, combinabile con un denoiser (anche la rete v2): toglie le
     righe parallele ai bordi netti dovute al troncamento del k-space (Kellner et al. 2016),
     che sulle T2 del midollo possono simulare una siringomielia. Lavora alla risoluzione
     realmente acquisita, stimata dallo spettro dell'immagine.
@@ -148,27 +155,27 @@ pyinstaller packaging/DicomViewer.spec --noconfirm
 Nota macOS: l'app non è firmata con un certificato Apple Developer; al primo avvio
 fare clic destro → *Apri*. Per distribuirla ad altri serve firma + notarizzazione.
 
-## Aggiungere il denoiser
+## Aggiungere un'elaborazione
 
-Creare `dicomviewer/processing/denoiser.py`:
+Nel modulo della nuova elaborazione (es. `dicomviewer/processing/movimento.py`):
 
 ```python
-from dicomviewer.processing import ImageFilter, register_filter
+from dicomviewer.processing.pipeline import CAT_ARTIFACTS, ProcessingStep, Strength, register_step
 
-class Denoiser(ImageFilter):
-    name = "Denoiser"
-
-    def apply(self, image, series, index):
-        # image: array 2D float32 in unità HU (per TC); restituire stesso shape
-        return model(image)
-
-register_filter(Denoiser())
+register_step(ProcessingStep(
+    key="movimento", label="Correzione del movimento", short="Movimento",
+    category=CAT_ARTIFACTS,      # riquadro del pannello (artefatti, rumore, altro)
+    order=20,                    # posizione nella catena (Gibbs 10, denoiser 50)
+    modalities=("MR",),          # None = tutte
+    strength=None,               # oppure Strength(min, max, default, passo)
+    # image: array 2D float32 (HU per TC); restituire stesso shape
+    run=lambda image, series, stride, strength: correggi(image),
+))
 ```
 
-e aggiungere `"denoiser"` a `PLUGIN_MODULES` in `dicomviewer/processing/__init__.py`.
-Comparirà nel menu *Elaborazione* e nel clic destro di ogni finestra; si può quindi
-confrontare in due finestre affiancate e sincronizzate la serie originale e quella
-filtrata.
+e aggiungere il nome del modulo a `PLUGIN_MODULES` in `dicomviewer/processing/__init__.py`.
+Comparirà da solo nel pannello Elaborazioni, con cache e calcolo anticipato delle slice
+vicine. Con `group="rumore"` si esclude a vicenda con gli altri denoiser.
 
 ## Struttura
 
@@ -185,7 +192,8 @@ dicomviewer/
   dialogs.py      finestre di dialogo di creazione/esportazione
   sync.py         sincronizzazione dello scorrimento
   mainwindow.py   finestra principale
-  processing/     filtri (punto di aggancio del denoiser)
+  processing/     elaborazioni (pipeline.py: registro e catena; cache.py: cache e calcolo anticipato)
+  processing_panel.py  pannello Elaborazioni
 packaging/        spec PyInstaller
 ```
 
