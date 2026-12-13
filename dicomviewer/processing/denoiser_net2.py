@@ -65,7 +65,7 @@ def _session(modality: str):
 def _run(sess, x3: np.ndarray):
     """x3: (3, H, W) normalizzato -> (pulita, deviazione standard incertezza). Media con specchiatura."""
     h, w = x3.shape[1:]
-    p = np.pad(x3, ((0, 0), (0, (-h) % 4), (0, (-w) % 4)), mode="reflect")[None].astype(np.float32)
+    p = np.pad(x3, ((0, 0), (0, (-h) % 8), (0, (-w) % 8)), mode="reflect")[None].astype(np.float32)
     a = sess.run(None, {"x": p})[0][0]
     b = sess.run(None, {"x": np.ascontiguousarray(p[..., ::-1])})[0][0][..., ::-1]
     mean = (a[0] + b[0])[:h, :w] / 2
