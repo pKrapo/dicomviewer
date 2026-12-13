@@ -1,0 +1,7 @@
+# Versione "Denoise" del viewer: aggiunge la riduzione del rumore.
+# pip install -r requirements-dev.txt -r requirements-denoise.txt
+-r requirements.txt
+# BM3D (Tampere University): gratuito solo per uso non commerciale
+bm3d>=4.0.3
+# Rete neurale sperimentale (modello ONNX incluso nel repository)
+onnxruntime>=1.17

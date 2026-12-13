@@ -49,7 +49,9 @@ def available_filters() -> list[ImageFilter]:
 
 # Moduli dei filtri: aggiungere qui il nome del modulo del denoiser
 # (necessario per l'app impacchettata, dove la scoperta automatica non funziona).
-PLUGIN_MODULES = ["smoothing"]
+# denoiser, denoiser_net e gibbs si attivano solo se sono installati bm3d / onnxruntime
+# (versione "Denoise", vedi requirements-denoise.txt).
+PLUGIN_MODULES = ["smoothing", "denoiser", "denoiser_net", "gibbs"]
 
 
 def load_plugins() -> None:

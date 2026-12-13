@@ -74,7 +74,22 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
   livello e ampiezza esatti. Funziona anche nell'MPR.
 - Finestra/livello (preset TC F2–F8), zoom, pan, inversione, valore HU sotto il cursore,
   marcatori di orientamento, miniature delle serie.
-- **Pipeline di elaborazione** pronta per il denoiser (menu *Elaborazione*, vedi sotto).
+- **Versione "Denoise"** (build separata `DicomViewerDenoise`, il viewer di base non cambia):
+  nel menu *Elaborazione* aggiunge
+  - *Riduzione rumore BM3D* (leggera / standard): stima da sola il rumore di ogni immagine,
+    tiene conto del rumore "a grana" delle immagini ingrandite in ricostruzione e non tocca i
+    pixel fuori dal campo di vista; in TC la forza è limitata per non appiattire i dettagli
+    piccoli;
+  - *Rete neurale (sperimentale, solo RM)*: U-Net self-supervised eseguita con ONNX Runtime.
+    Toglie più rumore ma può smussare bordi fini: da confrontare sempre con l'originale.
+  - *Rimozione artefatto di Gibbs (solo RM)*, anche combinata con BM3D leggera: toglie le
+    righe parallele ai bordi netti dovute al troncamento del k-space (Kellner et al. 2016),
+    che sulle T2 del midollo possono simulare una siringomielia. Lavora alla risoluzione
+    realmente acquisita, stimata dallo spettro dell'immagine.
+
+  La prima immagine richiede qualche secondo, le slice vicine vengono calcolate in anticipo.
+  Uso sperimentale, solo visualizzazione. `bm3d` è gratuito solo per uso non commerciale.
+  Da sorgente: `pip install -r requirements-dev.txt -r requirements-denoise.txt`.
 
 ## Comandi
 
@@ -112,6 +127,7 @@ Ad ogni push su GitHub la action `.github/workflows/build.yml` compila:
 
 - `DicomViewer-windows-x64.zip` (cartella con `DicomViewer.exe`)
 - `DicomViewer-macos-arm64.dmg` (Apple Silicon) e `DicomViewer-macos-x64.dmg` (Intel)
+- gli stessi tre file per la versione con denoising: `DicomViewerDenoise-…`
 
 Si scaricano dalla pagina *Actions* → build → *Artifacts*. Creando un tag `v0.1.0`
 gli stessi file vengono pubblicati in una *Release*.
