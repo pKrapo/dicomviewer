@@ -6,18 +6,22 @@ from typing import Optional
 
 import numpy as np
 from PySide6.QtCore import QMimeData, QObject, QSize, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QActionGroup, QDrag, QIcon, QImage, QKeySequence, QPixmap
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QDrag, QIcon, QImage, QKeySequence,
+                           QPixmap)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QDockWidget, QFileDialog, QGridLayout, QInputDialog,
-    QLabel, QMainWindow, QMessageBox, QProgressDialog, QToolBar, QTreeWidget, QTreeWidgetItem,
-    QWidget,
+    QLabel, QMainWindow, QMenu, QMessageBox, QProgressDialog, QTabBar, QTabWidget, QToolBar,
+    QTreeWidget, QTreeWidgetItem, QWidget,
 )
 
 from . import __version__
 from .loader import load_studies
 from .media import looks_like_dicom_media, removable_volumes
 from .series import Series, Study
+from .geometry import are_parallel, nearest_slice, reference_line, same_frame
+from .mpr import MPRWidget
 from .sync import SyncManager
+from .volume import VolumeError, build_volume
 from .viewport import SERIES_MIME, WINDOW_PRESETS, Viewport
 
 LAYOUTS = [(1, 1), (1, 2), (2, 1), (2, 2), (1, 3), (2, 3), (3, 3), (1, 4)]
@@ -113,6 +117,74 @@ class ImportJob(QObject):
         QMessageBox.critical(self.win, "Errore di importazione", msg)
 
 
+class VolumeWorker(QObject):
+    progress = Signal(int, int)
+    finished = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, series: Series):
+        super().__init__()
+        self.series = series
+        self.cancel = False
+
+    def run(self):
+        try:
+            vol = build_volume(self.series, self.progress.emit, lambda: self.cancel)
+            self.finished.emit(vol)
+        except VolumeError as exc:
+            self.failed.emit(str(exc))
+        except MemoryError:
+            self.failed.emit("Memoria insufficiente per caricare il volume.")
+        except Exception as exc:  # pragma: no cover
+            self.failed.emit(f"Errore: {exc}")
+
+
+class VolumeJob(QObject):
+    """Costruisce il volume per l'MPR in background (slot eseguiti nel thread GUI)."""
+
+    def __init__(self, win: "MainWindow", series: Series):
+        super().__init__(win)
+        self.win, self.series = win, series
+        self.dlg = QProgressDialog("Caricamento del volume per l'MPR…", "Annulla", 0, len(series), win)
+        self.dlg.setWindowTitle("MPR")
+        self.dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        self.dlg.setMinimumDuration(300)
+        self.worker = VolumeWorker(series)
+        self.thread = QThread(self)
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.progress.connect(self.on_progress)
+        self.worker.finished.connect(self.on_finished)
+        self.worker.failed.connect(self.on_failed)
+        self.dlg.canceled.connect(self.on_cancel)
+
+    def start(self):
+        self.thread.start()
+
+    def on_cancel(self):
+        self.worker.cancel = True
+
+    def on_progress(self, done: int, total: int):
+        self.dlg.setMaximum(total)
+        self.dlg.setValue(done)
+
+    def _finish(self):
+        self.dlg.close()
+        self.thread.quit()
+        self.thread.wait()
+        if self in self.win._jobs:
+            self.win._jobs.remove(self)
+
+    def on_finished(self, vol):
+        self._finish()
+        self.win._mpr_ready(vol)
+
+    def on_failed(self, msg: str):
+        self._finish()
+        if msg != "Annullato":
+            QMessageBox.warning(self.win, "MPR non disponibile", msg)
+
+
 # ------------------------------------------------------------ series tree
 class SeriesTree(QTreeWidget):
     def __init__(self, parent=None):
@@ -161,10 +233,21 @@ class MainWindow(QMainWindow):
         self.grid.setContentsMargins(0, 0, 0, 0)
         self.grid.setSpacing(2)
         self.grid_host.setStyleSheet("background:#111;")
-        self.setCentralWidget(self.grid_host)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setTabsClosable(True)
+        self.tabs.addTab(self.grid_host, "Visualizzatore")
+        self.tabs.tabBar().setTabButton(0, QTabBar.ButtonPosition.RightSide, None)
+        self.tabs.tabBar().setTabButton(0, QTabBar.ButtonPosition.LeftSide, None)
+        self.tabs.tabCloseRequested.connect(self._close_tab)
+        self.setCentralWidget(self.tabs)
+        self.ref_lines_on = True
+        self.ref_lines_all = True
 
         self.tree = SeriesTree()
         self.tree.itemDoubleClicked.connect(self._tree_double_click)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
         dock = QDockWidget("Studi e serie", self)
         dock.setObjectName("series_dock")
         dock.setWidget(self.tree)
@@ -223,7 +306,8 @@ class MainWindow(QMainWindow):
         tb.addWidget(QLabel(" Mouse: "))
         mgroup = QActionGroup(self)
         for mode, label, key in [("window", "Finestra W/L", "W"), ("pan", "Sposta", "P"),
-                                 ("zoom", "Zoom", "Z"), ("scroll", "Scorri", "X")]:
+                                 ("zoom", "Zoom", "Z"), ("scroll", "Scorri", "X"),
+                                 ("locate", "Localizza", "L")]:
             a = QAction(label, self, checkable=True, shortcut=key)
             a.setChecked(mode == "window")
             a.triggered.connect(lambda _=False, m=mode: self.set_mouse_mode(m))
@@ -238,9 +322,30 @@ class MainWindow(QMainWindow):
         tb.addAction(self.a_sync)
         view_menu.addSeparator()
         view_menu.addAction(self.a_sync)
+        a_ref = QAction("Linee di riferimento", self, checkable=True, checked=True,
+                        shortcut="Ctrl+R")
+        a_ref.toggled.connect(self._toggle_ref_lines)
+        a_ref_all = QAction("Linee di riferimento da tutte le finestre", self, checkable=True,
+                            checked=True)
+        a_ref_all.toggled.connect(self._toggle_ref_all)
+        a_clear_cursor = QAction("Nascondi localizzatore", self, shortcut="Esc")
+        a_clear_cursor.triggered.connect(self.clear_cursor)
+        view_menu.addAction(a_ref)
+        view_menu.addAction(a_ref_all)
+        view_menu.addAction(a_clear_cursor)
+        tb.addAction(a_ref)
+        tb.addSeparator()
+        a_mpr = QAction("MPR", self, shortcut="M")
+        a_mpr.setToolTip("Apre la ricostruzione multiplanare della serie nella finestra attiva (M)")
+        a_mpr.triggered.connect(lambda: self.active and self.active.series
+                                and self.open_mpr(self.active.series))
+        tb.addAction(a_mpr)
+        view_menu.addSeparator()
+        view_menu.addAction(a_mpr)
+        tb.addSeparator()
 
         a_reset = QAction("Ripristina", self, shortcut="R")
-        a_reset.triggered.connect(lambda: self.active and self.active.reset_view())
+        a_reset.triggered.connect(self._reset_current)
         a_inv = QAction("Inverti", self, shortcut="I")
         a_inv.triggered.connect(self._invert_active)
         a_ovl = QAction("Mostra informazioni", self, checkable=True, checked=True, shortcut="O")
@@ -254,12 +359,10 @@ class MainWindow(QMainWindow):
         wl_menu = self.menuBar().addMenu("&Finestra")
         for i, (name, (c, w)) in enumerate(WINDOW_PRESETS.items(), 1):
             a = QAction(f"{name}  (L {c} / W {w})", self, shortcut=f"F{i + 1}")
-            a.triggered.connect(lambda _=False, c=c, w=w: self.active and self.active.set_window(c, w))
+            a.triggered.connect(lambda _=False, c=c, w=w: self._apply_window(c, w))
             wl_menu.addAction(a)
         a_def = QAction("Predefinita", self, shortcut="F1")
-        a_def.triggered.connect(
-            lambda: self.active and self.active.series
-            and self.active.set_window(*self.active.series.default_window()))
+        a_def.triggered.connect(lambda: self._apply_window(None, None))
         wl_menu.insertAction(wl_menu.actions()[0], a_def)
 
         self.proc_menu = self.menuBar().addMenu("&Elaborazione")
@@ -291,11 +394,18 @@ class MainWindow(QMainWindow):
             "↑ ↓ / PagSu PagGiù / Home Fine: scorre le immagini\n"
             "Tab: finestra successiva\n"
             "S: attiva/disattiva sincronizzazione\n"
+            "Maiusc + clic (o strumento Localizza, L): localizzatore 3D —\n"
+            "    le altre finestre vanno alla slice che contiene il punto (Esc per nasconderlo)\n"
+            "Ctrl+R: linee di riferimento on/off\n"
+            "M: MPR della serie nella finestra attiva\n"
             "F1–F8: preset di finestra\n\n"
             "Trascina una serie dall'elenco in una finestra per visualizzarla.\n"
             "La sincronizzazione collega le finestre con serie sullo stesso piano\n"
             "(assiale con assiale, ecc.). Clic destro → \"Sincronizza questa finestra\"\n"
-            "per escludere una singola finestra."
+            "per escludere una singola finestra.\n\n"
+            "MPR: trascina il centro del mirino per spostarlo, una linea per\n"
+            "traslare quel piano, un cerchietto per ruotare i piani (paracoronali,\n"
+            "parasagittali, parassiali, doppio obliqui). \"Piani standard\" ripristina."
         ))
 
     # ----------------------------------------------------------- layout
@@ -309,6 +419,8 @@ class MainWindow(QMainWindow):
             vp.sliceChanged.connect(self._on_slice_changed)
             vp.maximizeRequested.connect(self._toggle_maximize)
             vp.seriesDropped.connect(self._on_series_dropped)
+            vp.locateRequested.connect(self._on_locate)
+            vp.mprRequested.connect(self.open_mpr)
             vp.mouse_mode = self._mouse_mode()
             vp.show_overlay = getattr(self, "_overlay", True)
             self.viewports.append(vp)
@@ -326,6 +438,7 @@ class MainWindow(QMainWindow):
             a.setChecked(a.text() == f"{rows}×{cols}")
         if self.active not in self.visible_viewports():
             self.set_active(self.viewports[0])
+        self.update_references()
 
     def visible_viewports(self) -> list[Viewport]:
         if self.maximized is not None:
@@ -343,6 +456,7 @@ class MainWindow(QMainWindow):
             for v in self.viewports[: self.rows * self.cols]:
                 v.show()
         self.set_active(vp)
+        self.update_references()
 
     def set_active(self, vp: Viewport):
         if self.active is vp:
@@ -355,6 +469,7 @@ class MainWindow(QMainWindow):
         vp.update()
         if vp.series:
             self.statusBar().showMessage(vp.series.label())
+        self.update_references()
 
     def _mouse_mode(self) -> str:
         return getattr(self, "_mouse", "window")
@@ -363,6 +478,8 @@ class MainWindow(QMainWindow):
         self._mouse = mode
         for vp in self.viewports:
             vp.mouse_mode = mode
+        for m in self._mpr_widgets():
+            m.mouse_mode = mode if mode != "locate" else "window"
 
     def _toggle_sync(self, on: bool):
         self.sync.enabled = on
@@ -377,15 +494,79 @@ class MainWindow(QMainWindow):
             vp.update()
 
     def _invert_active(self):
+        m = self.current_mpr()
+        if m is not None:
+            m.toggle_invert()
+            return
         if self.active:
             self.active.invert = not self.active.invert
             self.active.update()
 
     def _on_slice_changed(self, vp: Viewport):
         self.sync.propagate(vp, self.viewports[: self.rows * self.cols])
+        self.update_references()
+
+    # ------------------------------------------ linee di riferimento / localizzatore
+    def update_references(self):
+        """Ricalcola le linee che mostrano, su ogni finestra, la slice delle altre."""
+        vis = self.visible_viewports()
+        planes = {id(v): v.current_plane() for v in vis if v.series is not None}
+        for v in self.viewports:
+            lines = []
+            tgt = planes.get(id(v))
+            if self.ref_lines_on and tgt is not None:
+                for src in vis:
+                    if src is v or id(src) not in planes or planes[id(src)] is None:
+                        continue
+                    if not self.ref_lines_all and src is not self.active:
+                        continue
+                    if not same_frame(src.series, v.series):
+                        continue
+                    seg = reference_line(planes[id(src)], tgt)
+                    if seg is None:
+                        continue
+                    if src is self.active:
+                        color = QColor(255, 196, 0)
+                    else:
+                        color = QColor(90, 190, 255, 200)
+                    label = f"{src.series.series_number}:{src.index + 1}"
+                    lines.append((seg[0], seg[1], color, label))
+            if lines != v.ref_lines:
+                v.ref_lines = lines
+                v.update()
+
+    def _toggle_ref_lines(self, on: bool):
+        self.ref_lines_on = on
+        self.update_references()
+
+    def _toggle_ref_all(self, on: bool):
+        self.ref_lines_all = on
+        self.update_references()
+
+    def _on_locate(self, src: Viewport, point):
+        """Localizzatore 3D: porta le altre finestre alla slice che contiene il punto."""
+        for v in self.visible_viewports():
+            v.cursor_patient = point
+            if v is not src and v.series is not None and same_frame(v.series, src.series):
+                res = nearest_slice(v.series, point)
+                if res is not None:
+                    v.sync_pos = None
+                    v.set_index(res[0])
+            v.update()
+        self.update_references()
+
+    def clear_cursor(self):
+        for v in self.viewports:
+            v.cursor_patient = None
+            v.update()
 
     # ---------------------------------------------------------- keyboard
     def keyPressEvent(self, e):
+        m = self.current_mpr()
+        if m is not None:
+            if m.active is not None:
+                m.active.keyPressEvent(e)
+            return
         vp = self.active
         k = e.key()
         if vp is not None and vp.series is not None:
@@ -410,6 +591,69 @@ class MainWindow(QMainWindow):
 
     def focusNextPrevChild(self, next):  # Tab gestito in keyPressEvent
         return False
+
+    # -------------------------------------------------------------- MPR
+    def _mpr_widgets(self) -> list[MPRWidget]:
+        return [self.tabs.widget(i) for i in range(1, self.tabs.count())
+                if isinstance(self.tabs.widget(i), MPRWidget)]
+
+    def current_mpr(self) -> Optional[MPRWidget]:
+        w = self.tabs.currentWidget()
+        return w if isinstance(w, MPRWidget) else None
+
+    def open_mpr(self, series: Series):
+        for i in range(1, self.tabs.count()):
+            w = self.tabs.widget(i)
+            if isinstance(w, MPRWidget) and w.volume.series is series:
+                self.tabs.setCurrentIndex(i)
+                return
+        job = VolumeJob(self, series)
+        self._jobs.append(job)
+        job.start()
+
+    def _mpr_ready(self, vol):
+        w = MPRWidget(vol)
+        w.mouse_mode = self._mouse_mode() if self._mouse_mode() != "locate" else "window"
+        title = f"MPR · {vol.series.series_number} {vol.series.description}"[:40]
+        i = self.tabs.addTab(w, title)
+        self.tabs.setCurrentIndex(i)
+        if vol.warnings:
+            self.statusBar().showMessage("Attenzione: " + " ".join(vol.warnings), 10000)
+
+    def _close_tab(self, i: int):
+        if i == 0:
+            return
+        w = self.tabs.widget(i)
+        self.tabs.removeTab(i)
+        w.deleteLater()  # libera la memoria del volume
+
+    def _apply_window(self, c, w):
+        m = self.current_mpr()
+        if m is not None:
+            m.default_window() if c is None else m.set_window(c, w)
+        elif self.active is not None and self.active.series is not None:
+            if c is None:
+                self.active.set_window(*self.active.series.default_window())
+            else:
+                self.active.set_window(c, w)
+
+    def _reset_current(self):
+        m = self.current_mpr()
+        if m is not None:
+            m.reset()
+        elif self.active is not None:
+            self.active.reset_view()
+
+    def _tree_menu(self, pos):
+        item = self.tree.itemAt(pos)
+        key = item.data(0, Qt.ItemDataRole.UserRole) if item else None
+        if not key:
+            return
+        s = self.series_by_key[key]
+        menu = QMenu(self)
+        menu.addAction("Mostra nella finestra attiva", lambda: self._tree_double_click(item, 0))
+        menu.addAction("Apri MPR", lambda: self.open_mpr(s))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     # ----------------------------------------------------------- import
     def open_folder_dialog(self):
@@ -481,6 +725,7 @@ class MainWindow(QMainWindow):
         empty = [v for v in self.visible_viewports() if v.series is None]
         for vp, s in zip(empty, [s for s in new_series if len(s) > 1] or new_series):
             vp.set_series(s)
+        self.update_references()
         self._start_thumbnails(new_series)
 
     def _key(self, s: Series) -> str:
@@ -540,14 +785,20 @@ class MainWindow(QMainWindow):
         self.studies.clear()
         for vp in self.viewports:
             vp.set_series(None)
+        while self.tabs.count() > 1:
+            self._close_tab(1)
+        self.clear_cursor()
+        self.update_references()
         self._refresh_tree()
 
     # ------------------------------------------------------ series → viewport
     def _tree_double_click(self, item: QTreeWidgetItem, col: int):
         key = item.data(0, Qt.ItemDataRole.UserRole)
         if key and self.active is not None:
+            self.tabs.setCurrentIndex(0)
             self.active.set_series(self.series_by_key[key])
             self._align_new(self.active)
+            self.update_references()
 
     def _on_series_dropped(self, vp: Viewport, key: str):
         s = self.series_by_key.get(key)
@@ -555,6 +806,7 @@ class MainWindow(QMainWindow):
             vp.set_series(s)
             self.set_active(vp)
             self._align_new(vp)
+            self.update_references()
 
     def _align_new(self, vp: Viewport):
         """Una serie appena caricata si porta alla posizione delle altre."""
@@ -585,6 +837,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, e):
         for job in list(self._jobs):
             job.worker.cancel = True
+            job.dlg.close()
             job.thread.quit()
             job.thread.wait(3000)
         for t in list(self._threads):

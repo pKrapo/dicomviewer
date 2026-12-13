@@ -168,6 +168,13 @@ class Series:
         cached = PIXEL_CACHE.get(key)
         if cached is not None:
             return cached
+        arr = self.decode(index)
+        PIXEL_CACHE.put(key, arr)
+        return arr
+
+    def decode(self, index: int) -> np.ndarray:
+        """Legge e decodifica l'immagine senza usare la cache."""
+        inst = self.instances[index]
         ds = pydicom.dcmread(inst.path, force=True)
         arr = ds.pixel_array
         nframes = int(getattr(ds, "NumberOfFrames", 1) or 1)
@@ -184,7 +191,6 @@ class Series:
             slope = float(getattr(ds, "RescaleSlope", 1) or 1)
             intercept = float(getattr(ds, "RescaleIntercept", 0) or 0)
             arr = arr.astype(np.float32) * slope + intercept
-        PIXEL_CACHE.put(key, arr)
         return arr
 
     def default_window(self) -> tuple[float, float]:

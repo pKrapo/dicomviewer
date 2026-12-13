@@ -22,6 +22,20 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
   - esami diversi (es. confronto con il precedente): sincronizzazione relativa,
     si allineano manualmente le due serie e poi scorrono insieme;
   - clic destro → *Sincronizza questa finestra* per escluderne una.
+- **Linee di riferimento**: affiancando serie su piani diversi (es. assiale e coronale)
+  ogni finestra mostra una linea dove passa la slice delle altre. La linea gialla viene
+  dalla finestra attiva, quelle azzurre dalle altre finestre. Ctrl+R le accende e spegne.
+- **Localizzatore 3D**: Maiusc + clic (oppure strumento *Localizza*, tasto `L`) su un
+  punto: le altre finestre dello stesso esame vanno alla slice che lo contiene e lo
+  segnano con una crocetta verde. `Esc` la nasconde.
+- **MPR** (tasto `M`, clic destro su una serie → *Apri MPR*): si apre in una nuova scheda
+  con i tre piani standard. Nel mirino:
+  - trascinare il **centro** sposta il punto di incrocio;
+  - trascinare una **linea** sposta quel piano;
+  - trascinare un **cerchietto** ruota i piani → paracoronali, parasagittali,
+    parassiali; ruotando in due viste diverse si ottengono piani doppio obliqui;
+  - *Piani standard* riporta tutto all'inizio;
+  - **Slab** regolabile (media, MIP, MinIP), tre layout, doppio clic per ingrandire una vista.
 - Finestra/livello (preset TC F2–F8), zoom, pan, inversione, valore HU sotto il cursore,
   marcatori di orientamento, miniature delle serie.
 - **Pipeline di elaborazione** pronta per il denoiser (menu *Elaborazione*, vedi sotto).
@@ -36,7 +50,10 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
 | Sposta | Tasto centrale |
 | Finestra successiva | Tab |
 | Sincronizzazione on/off | S |
-| Ripristina vista | R |
+| Ripristina vista / piani standard MPR | R |
+| Localizzatore 3D | Maiusc + clic, oppure L |
+| Linee di riferimento on/off | Ctrl+R |
+| MPR della serie attiva | M |
 
 ## Avvio da sorgente
 
@@ -101,6 +118,9 @@ dicomviewer/
   series.py       modello dati, ordinamento slice, decodifica pixel con cache
   media.py        rilevamento CD/DVD/USB (Windows, macOS, Linux)
   viewport.py     finestra di visualizzazione
+  geometry.py     geometria 3D: linee di riferimento, localizzatore
+  volume.py       volume 3D e ricampionamento su piani obliqui
+  mpr.py          scheda MPR
   sync.py         sincronizzazione dello scorrimento
   mainwindow.py   finestra principale
   processing/     filtri (punto di aggancio del denoiser)

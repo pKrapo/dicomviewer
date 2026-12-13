@@ -41,6 +41,8 @@ class Viewport(QWidget):
     sliceChanged = Signal(object)  # self (solo per cambi fatti dall'utente)
     maximizeRequested = Signal(object)
     seriesDropped = Signal(object, str)  # self, chiave serie
+    locateRequested = Signal(object, object)  # self, punto 3D (np.ndarray)
+    mprRequested = Signal(object)  # serie
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -69,6 +71,10 @@ class Viewport(QWidget):
         self._qimage: Optional[QImage] = None
         self._qimage_buf = None
         self._pixel_value: Optional[str] = None
+        # Linee di riferimento: lista di ((x0, y0), (x1, y1), QColor, etichetta) in pixel immagine
+        self.ref_lines: list = []
+        self.show_ref_lines = True
+        self.cursor_patient: Optional[np.ndarray] = None  # punto del localizzatore 3D
 
     # ------------------------------------------------------------------ API
     def set_series(self, series: Optional[Series], index: Optional[int] = None) -> None:
@@ -176,6 +182,8 @@ class Viewport(QWidget):
         if qimg is not None:
             p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
             p.drawImage(self._image_rect(qimg), qimg)
+        if qimg is not None:
+            self._draw_references(p, qimg)
         if self.show_overlay:
             self._draw_overlay(p)
         if self.series is None:
@@ -192,6 +200,58 @@ class Viewport(QWidget):
         p.setPen(pen)
         p.drawRect(self.rect().adjusted(0, 0, -1, -1))
         p.end()
+
+    # ------------------------------------------- linee di riferimento / cursore
+    def pixel_to_screen(self, x: float, y: float) -> QPointF:
+        q = self._qimage
+        r = self._image_rect(q)
+        return QPointF(r.x() + (x + 0.5) / q.width() * r.width(),
+                       r.y() + (y + 0.5) / q.height() * r.height())
+
+    def screen_to_pixel(self, pos: QPointF) -> tuple[float, float]:
+        q = self._qimage
+        r = self._image_rect(q)
+        return ((pos.x() - r.x()) / r.width() * q.width() - 0.5,
+                (pos.y() - r.y()) / r.height() * q.height() - 0.5)
+
+    def current_plane(self):
+        from .geometry import plane_of
+
+        return plane_of(self.series, self.index) if self.series is not None else None
+
+    def _draw_references(self, p: QPainter, qimg: QImage):
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setClipRect(self._image_rect(qimg))
+        if self.show_ref_lines:
+            for (x0, y0), (x1, y1), color, label in self.ref_lines:
+                a, b = self.pixel_to_screen(x0, y0), self.pixel_to_screen(x1, y1)
+                pen = QPen(color, 1.5)
+                p.setPen(pen)
+                p.drawLine(a, b)
+                if label:
+                    p.drawText(a + QPointF(4, -4) if a.y() > 20 else a + QPointF(4, 14), label)
+        plane = self.current_plane()
+        if self.cursor_patient is not None and plane is not None:
+            dist = abs(plane.distance(self.cursor_patient))
+            tol = max(plane.thickness, self.series.pixel_spacing[0], 1.0) * 0.75
+            spacing = self.series.slice_positions()
+            if spacing is not None and len(spacing) > 1:
+                tol = max(tol, float(np.median(np.abs(np.diff(spacing)))) * 0.6)
+            if dist <= tol:
+                c = self.pixel_to_screen(*plane.to_pixel(self.cursor_patient))
+                p.setPen(QPen(QColor(0, 255, 120), 1.5))
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    p.drawLine(c + QPointF(dx * 4, dy * 4), c + QPointF(dx * 14, dy * 14))
+                p.drawEllipse(c, 2, 2)
+        p.restore()
+
+    def _locate(self, pos: QPointF):
+        plane = self.current_plane()
+        if plane is None or self._qimage is None:
+            return
+        x, y = self.screen_to_pixel(pos)
+        self.locateRequested.emit(self, plane.to_patient(x, y))
 
     def _draw_overlay(self, p: QPainter):
         s = self.series
@@ -258,6 +318,10 @@ class Viewport(QWidget):
         self._drag_start = e.position()
         self._drag_button = e.button()
         self._drag_state = (self.center, self.width_, self.zoom, QPointF(self.pan), self.index)
+        if e.button() == Qt.MouseButton.LeftButton and (
+                self.mouse_mode == "locate" or e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
+            self._drag_button = "locate"
+            self._locate(e.position())
 
     def mouseMoveEvent(self, e):
         self._update_pixel_value(e.position())
@@ -267,6 +331,9 @@ class Viewport(QWidget):
         c0, w0, z0, pan0, idx0 = self._drag_state
         btn = self._drag_button
         mode = self.mouse_mode
+        if btn == "locate":
+            self._locate(e.position())
+            return
         if btn == Qt.MouseButton.RightButton:
             mode = "zoom"
         elif btn == Qt.MouseButton.MiddleButton:
@@ -353,7 +420,13 @@ class Viewport(QWidget):
             act = QAction(f.name, fmenu, checkable=True, checked=self.filter is f)
             act.triggered.connect(lambda _=False, f=f: self.set_filter(f))
             fmenu.addAction(act)
+        refl = QAction("Mostra linee di riferimento", menu, checkable=True,
+                       checked=self.show_ref_lines)
+        refl.toggled.connect(lambda v: (setattr(self, "show_ref_lines", v), self.update()))
+        menu.addAction(refl)
         menu.addSeparator()
+        if self.series is not None:
+            menu.addAction("Apri MPR di questa serie", lambda: self.mprRequested.emit(self.series))
         menu.addAction("Svuota finestra", lambda: self.set_series(None))
         menu.exec(e.globalPos())
 

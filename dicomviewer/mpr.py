@@ -1,0 +1,551 @@
+"""Ricostruzione multiplanare (MPR) con piani obliqui.
+
+Tre viste ortogonali fra loro (assiale, coronale, sagittale) che condividono
+un punto 3D (il centro del mirino). In ogni vista le linee colorate mostrano
+dove passano gli altri due piani:
+
+* trascinare il **centro** del mirino sposta il punto;
+* trascinare una **linea** sposta quel piano parallelamente a se stesso;
+* trascinare una **maniglia** (cerchietto sulla linea) ruota gli altri due
+  piani attorno all'asse della vista → paracoronali, parasagittali,
+  parassiali; ruotando in due viste diverse si ottengono piani doppio obliqui;
+* rotella: scorre la vista lungo la propria normale.
+"""
+from __future__ import annotations
+
+import math
+from typing import Optional
+
+import numpy as np
+from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QLabel,
+                               QToolBar, QVBoxLayout, QWidget)
+
+from .viewport import _orientation_letter
+from .volume import Volume
+
+AX, COR, SAG = 0, 1, 2
+NAMES = ["Assiale", "Coronale", "Sagittale"]
+COLORS = [QColor(230, 70, 60), QColor(70, 200, 95), QColor(235, 200, 60)]
+# assi iniziali (u = destra sullo schermo, v = giù sullo schermo) in coordinate LPS
+STANDARD = [
+    (np.array([1.0, 0, 0]), np.array([0, 1.0, 0])),   # assiale: vista dai piedi
+    (np.array([1.0, 0, 0]), np.array([0, 0, -1.0])),  # coronale: vista da davanti
+    (np.array([0, 1.0, 0]), np.array([0, 0, -1.0])),  # sagittale: vista da sinistra
+]
+
+
+def rotation(axis: np.ndarray, angle: float) -> np.ndarray:
+    """Matrice di rotazione (Rodrigues) attorno ad `axis`."""
+    a = axis / np.linalg.norm(axis)
+    K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
+    return np.eye(3) + math.sin(angle) * K + (1 - math.cos(angle)) * (K @ K)
+
+
+class MPRState:
+    """Geometria condivisa fra le tre viste."""
+
+    def __init__(self, volume: Volume):
+        self.volume = volume
+        self.reset()
+
+    def reset(self):
+        self.center = self.volume.center.copy()
+        self.axes = [(u.copy(), v.copy()) for u, v in STANDARD]
+
+    def normal(self, k: int) -> np.ndarray:
+        u, v = self.axes[k]
+        n = np.cross(u, v)
+        return n / np.linalg.norm(n)
+
+    def plane_origin(self, k: int) -> np.ndarray:
+        """Centro dell'immagine della vista k: proiezione del centro volume sul piano."""
+        n = self.normal(k)
+        vc = self.volume.center
+        return vc - float(np.dot(vc - self.center, n)) * n
+
+    def rotate(self, about: int, angle: float):
+        """Ruota gli altri due piani attorno alla normale della vista `about`."""
+        Q = rotation(self.normal(about), angle)
+        for k in range(3):
+            if k != about:
+                u, v = self.axes[k]
+                u, v = Q @ u, Q @ v
+                # ri-ortonormalizza per evitare deriva numerica
+                u /= np.linalg.norm(u)
+                v = v - np.dot(v, u) * u
+                v /= np.linalg.norm(v)
+                self.axes[k] = (u, v)
+
+    def tilt(self, k: int) -> float:
+        """Angolo (gradi) fra la normale attuale e quella standard."""
+        n0 = np.cross(*STANDARD[k])
+        return math.degrees(math.acos(min(1.0, abs(float(np.dot(self.normal(k), n0))))))
+
+    def plane_name(self, k: int) -> str:
+        t = self.tilt(k)
+        if t < 0.5:
+            return NAMES[k]
+        prefix = {AX: "Parassiale", COR: "Paracoronale", SAG: "Parasagittale"}[k]
+        return f"{prefix} ({t:.0f}°)"
+
+
+class MPRView(QWidget):
+    activated = Signal(object)
+    maximizeRequested = Signal(object)
+
+    def __init__(self, ctrl: "MPRWidget", k: int):
+        super().__init__(ctrl)
+        self.ctrl, self.k = ctrl, k
+        self.zoom = 1.0
+        self.pan = QPointF(0, 0)
+        self.active = False
+        self.setMouseTracking(True)
+        self.setMinimumSize(150, 150)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._img_key = None
+        self._img = None
+        self._qimage = None
+        self._buf = None
+        self._drag = None
+        self._value: Optional[str] = None
+
+    # ------------------------------------------------------------- geometry
+    @property
+    def st(self) -> MPRState:
+        return self.ctrl.state
+
+    def _rect(self) -> QRectF:
+        S = min(self.width(), self.height()) * self.zoom
+        return QRectF(self.width() / 2 + self.pan.x() - S / 2,
+                      self.height() / 2 + self.pan.y() - S / 2, S, S)
+
+    def to_screen(self, p: np.ndarray) -> QPointF:
+        u, v = self.st.axes[self.k]
+        o = self.st.plane_origin(self.k)
+        n, pix = self.ctrl.n, self.ctrl.pixel
+        a = float(np.dot(p - o, u)) / pix + n / 2
+        b = float(np.dot(p - o, v)) / pix + n / 2
+        r = self._rect()
+        return QPointF(r.x() + a / n * r.width(), r.y() + b / n * r.height())
+
+    def to_patient(self, pos: QPointF) -> np.ndarray:
+        u, v = self.st.axes[self.k]
+        o = self.st.plane_origin(self.k)
+        n, pix = self.ctrl.n, self.ctrl.pixel
+        r = self._rect()
+        a = (pos.x() - r.x()) / r.width() * n
+        b = (pos.y() - r.y()) / r.height() * n
+        return o + (a - n / 2) * pix * u + (b - n / 2) * pix * v
+
+    def fit(self):
+        """Zoom che adatta il volume alla vista."""
+        u, v = self.st.axes[self.k]
+        corners = self.ctrl.volume.corners()
+        ext = max(np.ptp(corners @ u), np.ptp(corners @ v))
+        self.zoom = float(np.clip(0.95 * self.ctrl.n * self.ctrl.pixel / max(ext, 1e-3), 0.2, 40))
+        self.pan = QPointF(0, 0)
+
+    def mm_per_screen_px(self) -> float:
+        return self.ctrl.n * self.ctrl.pixel / self._rect().width()
+
+    def _line_dirs(self) -> list[tuple[int, QPointF]]:
+        """Direzione sullo schermo delle linee degli altri due piani."""
+        u, v = self.st.axes[self.k]
+        nk = self.st.normal(self.k)
+        out = []
+        for j in range(3):
+            if j == self.k:
+                continue
+            d = np.cross(nk, self.st.normal(j))
+            dd = QPointF(float(np.dot(d, u)), float(np.dot(d, v)))
+            L = math.hypot(dd.x(), dd.y()) or 1.0
+            out.append((j, QPointF(dd.x() / L, dd.y() / L)))
+        return out
+
+    def _handle_radius(self) -> float:
+        return 0.32 * min(self.width(), self.height())
+
+    # ------------------------------------------------------------ rendering
+    def _render(self) -> Optional[QImage]:
+        c = self.ctrl
+        fast = c.interacting
+        n = c.n // 2 if fast else c.n
+        pix = c.pixel * (c.n / n)
+        u, v = self.st.axes[self.k]
+        o = self.st.plane_origin(self.k)
+        key = (tuple(np.round(o, 4)), tuple(np.round(u, 6)), tuple(np.round(v, 6)),
+               c.slab, c.mode, n)
+        if key != self._img_key:
+            self._img = c.volume.sample_plane(o, u, v, n, pix, c.slab, c.mode, fast)
+            self._img_key = key
+        lo = c.wl_center - c.wl_width / 2
+        buf = np.clip((self._img - lo) * (255.0 / c.wl_width), 0, 255).astype(np.uint8)
+        if c.volume.series.photometric == "MONOCHROME1":
+            buf = 255 - buf
+        if c.invert:
+            buf = 255 - buf
+        self._buf = np.ascontiguousarray(buf)
+        self._qimage = QImage(self._buf.data, n, n, n, QImage.Format.Format_Grayscale8)
+        return self._qimage
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.fillRect(self.rect(), Qt.GlobalColor.black)
+        img = self._render()
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        p.drawImage(self._rect(), img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if self.ctrl.show_lines:
+            self._draw_crosshair(p)
+        self._draw_overlay(p)
+        pen = QPen(COLORS[self.k], 3 if self.active else 1)
+        p.setPen(pen)
+        p.drawRect(self.rect().adjusted(1, 1, -2, -2))
+        p.end()
+
+    def _draw_crosshair(self, p: QPainter):
+        c = self.to_screen(self.st.center)
+        gap, R = 14.0, self._handle_radius()
+        for j, d in self._line_dirs():
+            col = QColor(COLORS[j])
+            p.setPen(QPen(col, 1.4))
+            for sgn in (1, -1):
+                a = c + d * (gap * sgn)
+                b = c + d * (4000 * sgn)
+                p.drawLine(a, b)
+                h = c + d * (R * sgn)
+                p.setBrush(QColor(0, 0, 0, 160))
+                p.drawEllipse(h, 5, 5)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+            if self.ctrl.slab > 0:
+                # spessore dello slab del piano j, tratteggiato
+                half = self.ctrl.slab / 2 / self.mm_per_screen_px()
+                perp = QPointF(-d.y(), d.x())
+                pen = QPen(col, 1, Qt.PenStyle.DashLine)
+                p.setPen(pen)
+                for s in (1, -1):
+                    off = perp * (half * s)
+                    p.drawLine(c + off - d * 4000, c + off + d * 4000)
+
+    def _draw_overlay(self, p: QPainter):
+        c = self.ctrl
+        f = QFont()
+        f.setPointSize(9)
+        p.setFont(f)
+        r = self.rect().adjusted(8, 6, -8, -6)
+        A = Qt.AlignmentFlag
+        p.setPen(COLORS[self.k])
+        fb = QFont(f)
+        fb.setBold(True)
+        p.setFont(fb)
+        p.drawText(r, A.AlignTop | A.AlignLeft, self.st.plane_name(self.k))
+        p.setFont(f)
+        p.setPen(QColor(230, 230, 230))
+        s = c.volume.series
+        p.drawText(r, A.AlignTop | A.AlignRight, f"{s.patient_name}\n{s.description}")
+        bl = []
+        if c.slab > 0:
+            bl.append(f"Slab {c.slab:g} mm  {dict(avg='Media', mip='MIP', minip='MinIP')[c.mode]}")
+        if self._value:
+            bl.append(self._value)
+        p.drawText(r, A.AlignBottom | A.AlignLeft, "\n".join(bl))
+        p.drawText(r, A.AlignBottom | A.AlignRight,
+                   f"W: {c.wl_width:.0f}  L: {c.wl_center:.0f}\nZoom: {self.zoom:.2f}x")
+        u, v = self.st.axes[self.k]
+        p.setPen(QColor(255, 210, 90))
+        p.setFont(fb)
+        w, h = self.width(), self.height()
+        p.drawText(QRectF(0, h / 2 - 10, 26, 20), A.AlignCenter, _orientation_letter(-u))
+        p.drawText(QRectF(w - 26, h / 2 - 10, 26, 20), A.AlignCenter, _orientation_letter(u))
+        p.drawText(QRectF(w / 2 - 20, 22, 40, 18), A.AlignCenter, _orientation_letter(-v))
+        p.drawText(QRectF(w / 2 - 20, h - 40, 40, 18), A.AlignCenter, _orientation_letter(v))
+
+    # --------------------------------------------------------------- mouse
+    def _hit(self, pos: QPointF) -> tuple[str, Optional[int]]:
+        if not self.ctrl.show_lines:
+            return "none", None
+        c = self.to_screen(self.st.center)
+        if math.hypot(pos.x() - c.x(), pos.y() - c.y()) < 12:
+            return "center", None
+        R = self._handle_radius()
+        for j, d in self._line_dirs():
+            for sgn in (1, -1):
+                h = c + d * (R * sgn)
+                if math.hypot(pos.x() - h.x(), pos.y() - h.y()) < 10:
+                    return "rotate", j
+        for j, d in self._line_dirs():
+            rel = pos - c
+            dist = abs(rel.x() * d.y() - rel.y() * d.x())
+            if dist < 6:
+                return "translate", j
+        return "none", None
+
+    def mousePressEvent(self, e):
+        self.activated.emit(self)
+        pos = e.position()
+        hit, j = self._hit(pos) if e.button() == Qt.MouseButton.LeftButton else ("none", None)
+        mode = hit if hit != "none" else {
+            Qt.MouseButton.RightButton: "zoom", Qt.MouseButton.MiddleButton: "pan"
+        }.get(e.button(), self.ctrl.mouse_mode)
+        c = self.to_screen(self.st.center)
+        self._drag = dict(mode=mode, j=j, start=pos, last=pos,
+                          angle=math.atan2(pos.y() - c.y(), pos.x() - c.x()),
+                          wl=(self.ctrl.wl_center, self.ctrl.wl_width), zoom=self.zoom,
+                          pan=QPointF(self.pan))
+        if mode in ("center", "rotate", "translate", "scroll"):
+            self.ctrl.interacting = True
+
+    def mouseMoveEvent(self, e):
+        pos = e.position()
+        if self._drag is None:
+            hit, _ = self._hit(pos)
+            self.setCursor({"center": Qt.CursorShape.SizeAllCursor,
+                            "rotate": Qt.CursorShape.CrossCursor,
+                            "translate": Qt.CursorShape.PointingHandCursor}.get(
+                hit, Qt.CursorShape.ArrowCursor))
+            self._update_value(pos)
+            return
+        dr = self._drag
+        mode = dr["mode"]
+        u, v = self.st.axes[self.k]
+        step = pos - dr["last"]
+        mm = self.mm_per_screen_px()
+        delta3d = (step.x() * u + step.y() * v) * mm
+        if mode == "center":
+            self.st.center = self.st.center + delta3d
+            self.ctrl.geometry_changed()
+        elif mode == "translate":
+            nj = self.st.normal(dr["j"])
+            self.st.center = self.st.center + float(np.dot(delta3d, nj)) * nj
+            self.ctrl.geometry_changed()
+        elif mode == "rotate":
+            c = self.to_screen(self.st.center)
+            ang = math.atan2(pos.y() - c.y(), pos.x() - c.x())
+            da = ang - dr["angle"]
+            dr["angle"] = ang
+            self.st.rotate(self.k, da)
+            self.ctrl.geometry_changed()
+        elif mode == "window":
+            d = pos - dr["start"]
+            c0, w0 = dr["wl"]
+            scale = max(w0, 1.0) / 300.0
+            self.ctrl.set_window(c0 - d.y() * scale, w0 + d.x() * scale)
+        elif mode == "zoom":
+            d = pos - dr["start"]
+            self.zoom = float(np.clip(dr["zoom"] * (1.01 ** (-d.y())), 0.2, 40))
+            self.update()
+        elif mode == "pan":
+            self.pan = dr["pan"] + (pos - dr["start"])
+            self.update()
+        elif mode == "scroll":
+            self.move_along_normal(-step.y() * mm)
+        dr["last"] = pos
+
+    def mouseReleaseEvent(self, e):
+        self._drag = None
+        if self.ctrl.interacting:
+            self.ctrl.interacting = False
+            self.ctrl.update_views()
+
+    def mouseDoubleClickEvent(self, e):
+        if self._hit(e.position())[0] == "none":
+            self.maximizeRequested.emit(self)
+
+    def wheelEvent(self, e):
+        self.activated.emit(self)
+        steps = e.angleDelta().y() / 120
+        if not steps:
+            return
+        if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.zoom = float(np.clip(self.zoom * (1.15 ** steps), 0.2, 40))
+            self.update()
+            return
+        mult = 5 if e.modifiers() & Qt.KeyboardModifier.ShiftModifier else 1
+        self.move_along_normal(-np.sign(steps) * max(1, int(abs(steps))) * mult
+                               * self.ctrl.volume.min_spacing)
+
+    def move_along_normal(self, mm: float):
+        n = self.st.normal(self.k)
+        self.st.center = self.st.center + mm * n
+        self.ctrl.geometry_changed()
+
+    def keyPressEvent(self, e):
+        K = Qt.Key
+        step = self.ctrl.volume.min_spacing
+        moves = {K.Key_Up: -step, K.Key_Down: step, K.Key_Left: -step, K.Key_Right: step,
+                 K.Key_PageUp: -10 * step, K.Key_PageDown: 10 * step}
+        if e.key() in moves:
+            self.move_along_normal(moves[e.key()])
+        else:
+            super().keyPressEvent(e)
+
+    def leaveEvent(self, e):
+        self._value = None
+        self.update()
+
+    def _update_value(self, pos):
+        if not self._rect().contains(pos):
+            self._value = None
+        else:
+            p = self.to_patient(pos)
+            val = float(self.ctrl.volume.sample(p[None, :])[0])
+            unit = " HU" if self.ctrl.volume.series.modality == "CT" else ""
+            self._value = f"{val:.0f}{unit}"
+        self.update()
+
+
+class MPRWidget(QWidget):
+    """Scheda MPR: barra strumenti + tre viste."""
+
+    def __init__(self, volume: Volume, parent=None):
+        super().__init__(parent)
+        self.volume = volume
+        self.state = MPRState(volume)
+        self.slab = 0.0
+        self.mode = "avg"
+        self.invert = False
+        self.show_lines = True
+        self.interacting = False
+        self.mouse_mode = "window"
+        s = volume.series
+        self.wl_center, self.wl_width = s.default_window()
+        # risoluzione delle immagini ricostruite
+        self.pixel = max(volume.min_spacing, volume.diagonal / 768)
+        self.n = int(math.ceil(volume.diagonal / self.pixel))
+        self.n += self.n % 2
+
+        tb = QToolBar()
+        tb.addAction("Piani standard", self.reset)
+        tb.addSeparator()
+        tb.addWidget(QLabel(" Spessore slab: "))
+        self.slab_spin = QDoubleSpinBox()
+        self.slab_spin.setRange(0, 100)
+        self.slab_spin.setSingleStep(1)
+        self.slab_spin.setSuffix(" mm")
+        self.slab_spin.valueChanged.connect(self._set_slab)
+        tb.addWidget(self.slab_spin)
+        self.mode_combo = QComboBox()
+        self.mode_combo.addItems(["Media (MPR)", "MIP", "MinIP"])
+        self.mode_combo.currentIndexChanged.connect(self._set_mode)
+        tb.addWidget(self.mode_combo)
+        tb.addSeparator()
+        self.lines_check = QCheckBox("Mirino")
+        self.lines_check.setChecked(True)
+        self.lines_check.toggled.connect(self._set_lines)
+        tb.addWidget(self.lines_check)
+        tb.addSeparator()
+        tb.addWidget(QLabel(" Layout: "))
+        self.layout_combo = QComboBox()
+        self.layout_combo.addItems(["Una grande + due", "Affiancate 1×3", "Griglia 2×2"])
+        self.layout_combo.currentIndexChanged.connect(self.set_layout)
+        tb.addWidget(self.layout_combo)
+        tb.addSeparator()
+        hint = QLabel("  Trascina il centro per spostare · le linee per traslare un piano · "
+                      "i cerchietti per ruotare · rotella per scorrere")
+        hint.setStyleSheet("color:#999;")
+        tb.addWidget(hint)
+
+        self.views = [MPRView(self, k) for k in range(3)]
+        grid = QGridLayout()
+        grid.setSpacing(2)
+        grid.setContentsMargins(0, 0, 0, 0)
+        for vw in self.views:
+            vw.activated.connect(self.set_active)
+            vw.maximizeRequested.connect(self._toggle_max)
+            vw.fit()
+        self._grid = grid
+        self._maximized = None
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(tb)
+        lay.addLayout(grid, 1)
+        self.active = None
+        self.set_layout(0)
+        self.set_active(self.views[0])
+
+    def set_layout(self, i: int):
+        g = self._grid
+        for v in self.views:
+            g.removeWidget(v)
+        for r in range(3):
+            g.setRowStretch(r, 0)
+            g.setColumnStretch(r, 0)
+        if i == 0:  # assiale grande a sinistra, coronale e sagittale a destra
+            g.addWidget(self.views[0], 0, 0, 2, 1)
+            g.addWidget(self.views[1], 0, 1)
+            g.addWidget(self.views[2], 1, 1)
+            g.setColumnStretch(0, 2)
+            g.setColumnStretch(1, 1)
+            g.setRowStretch(0, 1)
+            g.setRowStretch(1, 1)
+        elif i == 1:
+            for k, v in enumerate(self.views):
+                g.addWidget(v, 0, k)
+                g.setColumnStretch(k, 1)
+        else:
+            for k, v in enumerate(self.views):
+                g.addWidget(v, k // 2, k % 2)
+            for r in range(2):
+                g.setRowStretch(r, 1)
+                g.setColumnStretch(r, 1)
+        self._maximized = None
+        for v in self.views:
+            v.show()
+
+    # --------------------------------------------------------------- api
+    def set_active(self, vw: MPRView):
+        if self.active is vw:
+            return
+        for v in self.views:
+            v.active = v is vw
+            v.update()
+        self.active = vw
+
+    def _toggle_max(self, vw):
+        if self._maximized is None:
+            for v in self.views:
+                v.setVisible(v is vw)
+            self._maximized = vw
+        else:
+            for v in self.views:
+                v.show()
+            self._maximized = None
+
+    def update_views(self):
+        for v in self.views:
+            v.update()
+
+    def geometry_changed(self):
+        self.update_views()
+
+    def reset(self):
+        self.state.reset()
+        for v in self.views:
+            v.fit()
+        self.update_views()
+
+    def set_window(self, c: float, w: float):
+        self.wl_center, self.wl_width = c, max(1.0, w)
+        self.update_views()
+
+    def default_window(self):
+        self.set_window(*self.volume.series.default_window())
+
+    def toggle_invert(self):
+        self.invert = not self.invert
+        self.update_views()
+
+    def _set_slab(self, v: float):
+        self.slab = float(v)
+        self.update_views()
+
+    def _set_mode(self, i: int):
+        self.mode = ["avg", "mip", "minip"][i]
+        self.update_views()
+
+    def _set_lines(self, on: bool):
+        self.show_lines = on
+        self.update_views()
