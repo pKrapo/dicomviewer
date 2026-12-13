@@ -44,7 +44,7 @@ def selftest(folder: str, require_denoiser: bool = False) -> int:
             import numpy as np
 
             keys = {s.key for s in steps}
-            assert {"bm3d", "gibbs", "rete_v2", "rete_v2_incertezza"} <= keys, f"elaborazioni mancanti: {keys}"
+            assert {"bm3d", "gibbs", "rete_v2", "rete_v2_incertezza", "nitidezza"} <= keys, f"elaborazioni mancanti: {keys}"
             from dicomviewer.processing.denoiser import denoise_image
             from dicomviewer.processing.denoiser_net2 import net2_denoise
             from dicomviewer.processing.gibbs import remove_gibbs

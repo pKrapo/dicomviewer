@@ -97,6 +97,9 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
   - *Rete neurale v2 + mappa di incertezza*: come sopra, e colora in rosso le zone dove la
     rete stessa stima di poter sbagliare di più (es. osso molto denso, bordi del liquor):
     lì conviene guardare l'immagine originale.
+  - *Nitidezza dei bordi (solo RM)*, da combinare dopo un denoiser: rende più ripidi i bordi
+    già presenti, solo dove c'è un bordo vero, senza amplificare il rumore delle zone uniformi.
+    Forza consigliata 0,3; oltre 0,6 compare un alone sui bordi netti.
   - *Rimozione artefatto di Gibbs (solo RM)*, combinabile con un denoiser (anche la rete v2): toglie le
     righe parallele ai bordi netti dovute al troncamento del k-space (Kellner et al. 2016),
     che sulle T2 del midollo possono simulare una siringomielia. Lavora alla risoluzione
