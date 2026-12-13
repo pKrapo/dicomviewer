@@ -11,19 +11,13 @@ hidden = (
     collect_submodules("dicomviewer")
     + collect_submodules("pydicom.pixels")
     + collect_submodules("libjpeg") + collect_submodules("openjpeg") + collect_submodules("rle")
-    + ["pylibjpeg", "bm3d", "bm4d", "bm4d.bm4d_ctypes"]
+    + ["pylibjpeg"]
 )
 binaries = collect_dynamic_libs("libjpeg") + collect_dynamic_libs("openjpeg") + collect_dynamic_libs("rle")
 # pylibjpeg trova i plugin tramite entry point: servono i metadati dei pacchetti
 datas = []
 for pkg in ("pylibjpeg", "pylibjpeg-libjpeg", "pylibjpeg-openjpeg", "pylibjpeg-rle", "pydicom"):
     datas += copy_metadata(pkg)
-# bm4d (usato da bm3d) carica con ctypes le proprie librerie e un file .mat dalla cartella del pacchetto
-import bm4d as _bm4d
-_bm4d_dir = os.path.dirname(_bm4d.__file__)
-for _f in os.listdir(_bm4d_dir):
-    if _f.endswith((".so", ".dll", ".dylib", ".mat")):
-        datas.append((os.path.join(_bm4d_dir, _f), "bm4d"))
 
 a = Analysis(
     [os.path.join(ROOT, "run.py")],

@@ -40,6 +40,8 @@ except Exception as exc:  # pragma: no cover - dipende dall'installazione
 else:
     _IMPORT_ERROR = ""
 
+AVAILABLE = _bm3d is not None
+
 # Fattori di forza (moltiplicano il sigma stimato). In TC oltre ~0.6 i dettagli
 # piccoli a basso contrasto vengono appiattiti (test sulla TC dentale).
 CT_MAX_STRENGTH = 0.6
@@ -143,14 +145,18 @@ def denoise_image(img: np.ndarray, strength: float = 1.0, stride: int = 3,
 
 
 # ------------------------------------------------------------- filtro viewer
-class BM3DDenoiser(ImageFilter):
-    def __init__(self, name: str, strength: float):
+class CachedFilter(ImageFilter):
+    """Filtro lento: tiene in cache le slice filtrate e calcola in anticipo le vicine."""
+
+    def __init__(self, name: str):
         self.name = name
-        self.strength = strength
         self._cache: "OrderedDict[tuple, np.ndarray]" = OrderedDict()
         self._pending: dict[tuple, Future] = {}
         self._strides: dict[int, int] = {}
         self._lock = threading.Lock()
+
+    def filter_image(self, img: np.ndarray, series, stride: int) -> np.ndarray:  # pragma: no cover
+        raise NotImplementedError
 
     def _key(self, series, index):
         inst = series.instances[index]
@@ -161,7 +167,7 @@ class BM3DDenoiser(ImageFilter):
         sid = id(series)
         if sid not in self._strides:
             self._strides[sid] = choose_stride(series, img.shape)
-        return denoise_image(img, self.strength, self._strides[sid], getattr(series, "modality", ""))
+        return self.filter_image(img, series, self._strides[sid])
 
     def _store(self, key, arr):
         with self._lock:
@@ -196,6 +202,15 @@ class BM3DDenoiser(ImageFilter):
             self._store(key, hit)
         self._prefetch(series, index)
         return hit
+
+
+class BM3DDenoiser(CachedFilter):
+    def __init__(self, name: str, strength: float):
+        super().__init__(name)
+        self.strength = strength
+
+    def filter_image(self, img, series, stride):
+        return denoise_image(img, self.strength, stride, getattr(series, "modality", ""))
 
 
 _BG = ThreadPoolExecutor(max_workers=1)  # calcolo anticipato delle slice vicine

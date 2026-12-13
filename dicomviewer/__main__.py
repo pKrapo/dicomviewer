@@ -19,7 +19,7 @@ def _dark_palette(app):
     app.setPalette(pal)
 
 
-def selftest(folder: str) -> int:
+def selftest(folder: str, require_denoiser: bool = False) -> int:
     """Verifica senza GUI: importa `folder` e decodifica un'immagine per serie."""
     from dicomviewer.loader import load_studies
     from dicomviewer.processing import available_filters, load_plugins
@@ -36,20 +36,24 @@ def selftest(folder: str) -> int:
             except Exception as exc:
                 ok = False
                 print(f"ERR {s.label()}: {exc}")
-    # denoiser BM3D (librerie native incluse nel pacchetto?)
-    try:
-        import numpy as np
+    # versione Denoise: librerie native e modello inclusi nel pacchetto?
+    if require_denoiser:
+        try:
+            import numpy as np
 
-        from dicomviewer.processing.denoiser import denoise_image
+            from dicomviewer.processing.denoiser import denoise_image
+            from dicomviewer.processing.denoiser_net import net_denoise
 
-        rng = np.random.default_rng(0)
-        test = (rng.normal(0, 20, (96, 96)) + 100).astype(np.float32)
-        out = denoise_image(test, 1.0, 2, "MR")
-        assert out.shape == test.shape and out.std() < test.std()
-        print("OK  denoiser BM3D")
-    except Exception as exc:
-        ok = False
-        print(f"ERR denoiser BM3D: {exc}")
+            rng = np.random.default_rng(0)
+            test = (rng.normal(0, 20, (96, 96)) + 100).astype(np.float32)
+            for name, fn in (("BM3D", lambda: denoise_image(test, 1.0, 2, "MR")),
+                             ("rete ONNX", lambda: net_denoise(test, 2))):
+                out = fn()
+                assert out.shape == test.shape and out.std() < test.std()
+                print(f"OK  denoiser {name}")
+        except Exception as exc:
+            ok = False
+            print(f"ERR denoiser: {exc}")
     # formati immagine per l'esportazione (plugin Qt presenti nel pacchetto?)
     import tempfile
 
@@ -70,7 +74,7 @@ def selftest(folder: str) -> int:
 
 def main() -> int:
     if len(sys.argv) > 2 and sys.argv[1] == "--selftest":
-        return selftest(sys.argv[2])
+        return selftest(sys.argv[2], "--with-denoiser" in sys.argv[3:])
     app = QApplication(sys.argv)
     app.setApplicationName("DICOM Viewer")
     app.setOrganizationName("DicomViewer")
