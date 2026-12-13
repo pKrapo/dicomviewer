@@ -89,7 +89,8 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
     è limitata a 0,6 per non appiattire i dettagli piccoli;
   - *Rete neurale v2 (sperimentale)*, per TC e RM: piccola U-Net eseguita con ONNX Runtime.
     In TC è addestrata su coppie reali dose piena / bassa dose (Mayo Clinic LDCT, CC BY 4.0),
-    in RM su volumi pubblici BraTS con rumore noto. Nei test toglie più rumore di BM3D senza
+    in RM su volumi pubblici BraTS e RM reali del rachide lombare (Mendeley Data, CC BY 4.0)
+    con rumore noto. Nei test toglie più rumore di BM3D senza
     creare macchie false e conserva noduli e tumori veri. Intensità iniziale 1,0 in TC e 0,6
     in RM (oltre, in RM i dettagli di 1-2 pixel si attenuano). Da confrontare sempre con
     l'originale.

@@ -4,7 +4,8 @@ Piccola U-Net (~470 mila parametri) eseguita con ONNX Runtime. Sostituisce la
 rete v1 (Neighbor2Neighbor, solo RM), che sul fantoccio uniforme creava macchie false:
 - TC: addestrata in modo supervisionato su coppie reali dose piena / bassa dose
   (Mayo Clinic LDCT, TCIA/IDC, licenza CC BY 4.0): impara il rumore TC vero;
-- RM: addestrata su volumi pubblici (BraTS, MSD Task01) con rumore Rician noto;
+- RM: addestrata su volumi pubblici (BraTS, MSD Task01) e su RM reali del rachide
+  lombare (Mendeley Data, Lumbar Spine MRI Dataset, CC BY 4.0) con rumore Rician noto;
 - ingresso a 3 slice (z-d, z, z+d). Nei test le slice vicine non miglioravano il
   risultato (slice spesse in RM, rumore correlato tra slice in TC): il viewer passa
   3 volte la slice corrente;
@@ -164,7 +165,7 @@ if any(AVAILABLE.values()):
     _strength = Strength(0.1, 1.0, STRENGTH["CT"], 0.1, label="Intensità",
                          defaults={m: STRENGTH[m] for m in MODELS})
     _tip = ("Rete addestrata su TC vere a dose piena e bassa dose (Mayo LDCT) e su RM\n"
-            "pubbliche (BraTS). Nei test toglie più rumore di BM3D senza macchie false.\n"
+            "pubbliche (BraTS, rachide lombare). Nei test toglie più rumore di BM3D senza macchie false.\n"
             "Intensità: quanto del risultato mescolare all'originale (consigliata 1,0 in TC,\n"
             "0,6 in RM: oltre, in RM i dettagli di 1-2 pixel si attenuano). Sperimentale.")
     register_step(ProcessingStep(
