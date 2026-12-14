@@ -108,8 +108,8 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
     applicata dopo un denoiser. Una piccola rete riconosce i contorni anatomici veri (più
     forti del rumore) e solo lì applica un filtro di nitidezza; il risultato non supera mai i
     valori dei pixel vicini, quindi non crea aloni né macchie nuove e non amplifica il rumore
-    nelle zone uniformi. Addestrata su 261 serie TC e RM pubbliche di ~35 distretti (Imaging
-    Data Commons, CC BY). Intensità 1 consigliata, fino a 2.
+    nelle zone uniformi. Addestrata su 1.435 serie TC e RM pubbliche di 47 distretti (Imaging
+    Data Commons e ginocchia KMAR-50K, CC BY). Intensità 1 consigliata, fino a 2.
 
   La prima immagine richiede qualche secondo, le slice vicine vengono calcolate in anticipo.
   Uso sperimentale, solo visualizzazione. `bm3d` è gratuito solo per uso non commerciale.

@@ -9,9 +9,10 @@ Progettata per non poter inventare strutture:
    di ingresso: nessun valore più chiaro o più scuro dei vicini, quindi niente aloni e
    niente macchie nuove.
 
-Addestrata su 261 serie pubbliche TC e RM di ~35 distretti (Imaging Data Commons,
-licenze CC BY): obiettivo = contorni dell'immagine originale; ingresso = la stessa
-immagine con rumore + rete v2, oppure sfocata, oppure non filtrata.
+Addestrata su 1.435 serie pubbliche TC e RM di 47 distretti (Imaging Data Commons,
+licenze CC BY, e ginocchia KMAR-50K, CC BY 4.0): obiettivo = contorni dell'immagine
+originale; ingresso = la stessa immagine con rumore + rete v2 o BM3D, oppure sfocata,
+oppure non filtrata.
 Test (pazienti mai visti): sul fantoccio uniforme nessuna macchia nuova (il filtro di
 nitidezza lineare a pari nitidezza ne crea 4-7 volte di più), bordi più netti,
 lesioni piccole conservate.
