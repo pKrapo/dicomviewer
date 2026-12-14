@@ -1,4 +1,4 @@
-"""Test della correzione del movimento (ginocchio): nessun effetto dove non deve agire,
+"""Test della correzione del movimento (tutti i distretti): nessun effetto dove non deve agire,
 nessuna macchia nuova, piccole lesioni conservate."""
 import os
 import sys
@@ -45,11 +45,20 @@ def test_models_present():
     assert M.AVAILABLE
 
 
-@pytest.mark.parametrize("desc,mod", [("T2 SAG LSPINE", "MR"), ("KNEE", "CT")])
-def test_not_knee_or_not_mr_unchanged(desc, mod):
-    s = _series(desc, mod, uid="x" + desc + mod)
+def test_not_mr_unchanged(monkeypatch):
+    s = _series("KNEE", "CT", uid="tc")
+    monkeypatch.setattr(M, "series_score", lambda series: 0.9)
     img = s.imgs[2]
     assert np.array_equal(M.run_step(img, s, 1, 1.0), img)
+
+
+@pytest.mark.parametrize("desc", ["T2 SAG LSPINE", "AX T2 PROSTATE", "FLAIR BRAIN"])
+def test_other_districts_corrected_when_detected(monkeypatch, desc):
+    s = _series(desc, uid="d" + desc)
+    monkeypatch.setattr(M, "series_score", lambda series: 0.9)
+    img = s.imgs[2]
+    out = M.run_step(img, s, 1, 1.0)
+    assert out.shape == img.shape and np.isfinite(out).all() and not np.array_equal(out, img)
 
 
 def test_no_motion_detected_unchanged(monkeypatch):
