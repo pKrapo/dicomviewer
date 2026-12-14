@@ -42,7 +42,7 @@ def available_filters() -> list[ImageFilter]:
 # (necessario per l'app impacchettata, dove la scoperta automatica non funziona).
 # denoiser, denoiser_net2, gibbs, sharpen e sharpen_net si attivano solo se sono installati bm3d / onnxruntime
 # (versione "Denoise", vedi requirements-denoise.txt).
-PLUGIN_MODULES = ["smoothing", "denoiser", "denoiser_net2", "gibbs", "sharpen", "sharpen_net"]
+PLUGIN_MODULES = ["smoothing", "denoiser", "denoiser_net2", "gibbs", "motion_net", "sharpen", "sharpen_net"]
 
 
 def load_plugins() -> None:

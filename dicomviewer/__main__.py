@@ -44,7 +44,7 @@ def selftest(folder: str, require_denoiser: bool = False) -> int:
             import numpy as np
 
             keys = {s.key for s in steps}
-            assert {"bm3d", "gibbs", "rete_v2", "rete_v2_incertezza", "nitidezza", "nitidezza_bordi"} <= keys, f"elaborazioni mancanti: {keys}"
+            assert {"bm3d", "gibbs", "rete_v2", "rete_v2_incertezza", "nitidezza", "nitidezza_bordi", "movimento_ginocchio"} <= keys, f"elaborazioni mancanti: {keys}"
             from dicomviewer.processing.denoiser import denoise_image
             from dicomviewer.processing.denoiser_net2 import net2_denoise
             from dicomviewer.processing.gibbs import remove_gibbs
@@ -65,6 +65,12 @@ def selftest(folder: str, require_denoiser: bool = False) -> int:
             out = sharpen(edge, "MR")
             assert out.shape == edge.shape and np.isfinite(out).all()
             print("OK  rete di nitidezza")
+            from dicomviewer.processing.motion_net import correct, motion_score
+
+            knee = (rng.normal(0, 5, (128, 128)) + 100).astype(np.float32)
+            assert 0.0 <= motion_score(knee) <= 1.0
+            assert correct(knee).shape == knee.shape
+            print("OK  correzione del movimento")
         except Exception as exc:
             ok = False
             print(f"ERR denoiser: {exc}")
