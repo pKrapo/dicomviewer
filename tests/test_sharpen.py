@@ -43,5 +43,5 @@ def test_no_spots_on_flat_image():
 def test_registered_mr_only():
     from dicomviewer.processing.pipeline import get_step
 
-    s = get_step("nitidezza")
+    s = get_step("nitidezza_bordi")
     assert s is not None and s.modalities == ("MR",) and s.strength.default == 0.3

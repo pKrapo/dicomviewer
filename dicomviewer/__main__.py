@@ -44,7 +44,7 @@ def selftest(folder: str, require_denoiser: bool = False) -> int:
             import numpy as np
 
             keys = {s.key for s in steps}
-            assert {"bm3d", "gibbs", "rete_v2", "rete_v2_incertezza", "nitidezza"} <= keys, f"elaborazioni mancanti: {keys}"
+            assert {"bm3d", "gibbs", "rete_v2", "rete_v2_incertezza", "nitidezza", "nitidezza_bordi"} <= keys, f"elaborazioni mancanti: {keys}"
             from dicomviewer.processing.denoiser import denoise_image
             from dicomviewer.processing.denoiser_net2 import net2_denoise
             from dicomviewer.processing.gibbs import remove_gibbs
@@ -58,6 +58,13 @@ def selftest(folder: str, require_denoiser: bool = False) -> int:
                 out = fn()
                 assert out.shape == test.shape and out.std() < test.std()
                 print(f"OK  denoiser {name}")
+            from dicomviewer.processing.sharpen_net import sharpen
+
+            edge = np.full((96, 96), 50.0, np.float32)
+            edge[:, 48:] = 150.0
+            out = sharpen(edge, "MR")
+            assert out.shape == edge.shape and np.isfinite(out).all()
+            print("OK  rete di nitidezza")
         except Exception as exc:
             ok = False
             print(f"ERR denoiser: {exc}")

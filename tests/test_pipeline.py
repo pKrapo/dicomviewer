@@ -55,9 +55,18 @@ def steps(monkeypatch):
     P.register_step(P.ProcessingStep("den_b", "Denoiser B", category=P.CAT_NOISE, order=51,
                                      group="rumore", run=lambda img, s, st, v: img * 0))
     monkeypatch.setattr(P, "available_filters", lambda: [])
+    _drain_background()
     P._FILTERS.clear()
     yield reg
+    _drain_background()  # le slice vicine calcolate in background usano le elaborazioni finte
     P._FILTERS.clear()
+
+
+def _drain_background():
+    """Aspetta la fine dei calcoli anticipati: un test non deve vedere quelli del precedente."""
+    from dicomviewer.processing import cache
+
+    cache._BG.submit(lambda: None).result()  # un solo thread: la coda finisce prima di questo
 
 
 def test_order_and_exclusive_groups(steps):

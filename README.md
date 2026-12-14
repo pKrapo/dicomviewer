@@ -97,13 +97,19 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
   - *Rete neurale v2 + mappa di incertezza*: come sopra, e colora in rosso le zone dove la
     rete stessa stima di poter sbagliare di più (es. osso molto denso, bordi del liquor):
     lì conviene guardare l'immagine originale.
-  - *Nitidezza dei bordi (solo RM)*, da combinare dopo un denoiser: rende più ripidi i bordi
+  - *Nitidezza dei bordi (filtro)* (solo RM, riquadro *Nitidezza*, alternativa alla rete di nitidezza), da combinare dopo un denoiser: rende più ripidi i bordi
     già presenti, solo dove c'è un bordo vero, senza amplificare il rumore delle zone uniformi.
     Forza consigliata 0,3; oltre 0,6 compare un alone sui bordi netti.
   - *Rimozione artefatto di Gibbs (solo RM)*, combinabile con un denoiser (anche la rete v2): toglie le
     righe parallele ai bordi netti dovute al troncamento del k-space (Kellner et al. 2016),
     che sulle T2 del midollo possono simulare una siringomielia. Lavora alla risoluzione
     realmente acquisita, stimata dallo spettro dell'immagine.
+  - *Rete di nitidezza (contorni)*, sperimentale, per TC e RM, nel riquadro *Nitidezza*: va
+    applicata dopo un denoiser. Una piccola rete riconosce i contorni anatomici veri (più
+    forti del rumore) e solo lì applica un filtro di nitidezza; il risultato non supera mai i
+    valori dei pixel vicini, quindi non crea aloni né macchie nuove e non amplifica il rumore
+    nelle zone uniformi. Addestrata su 261 serie TC e RM pubbliche di ~35 distretti (Imaging
+    Data Commons, CC BY). Intensità 1 consigliata, fino a 2.
 
   La prima immagine richiede qualche secondo, le slice vicine vengono calcolate in anticipo.
   Uso sperimentale, solo visualizzazione. `bm3d` è gratuito solo per uso non commerciale.

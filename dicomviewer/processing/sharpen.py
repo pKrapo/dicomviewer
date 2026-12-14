@@ -17,7 +17,7 @@ from __future__ import annotations
 import numpy as np
 
 from .denoiser import AVAILABLE as _DENOISE_AVAILABLE  # solo nella versione Denoise
-from .pipeline import CAT_NOISE, ProcessingStep, Strength, register_step
+from .pipeline import CAT_SHARP, ProcessingStep, Strength, register_step
 
 if _DENOISE_AVAILABLE:  # scipy arriva con bm3d
     from scipy.ndimage import gaussian_filter, sobel
@@ -40,8 +40,8 @@ def sharpen_edges(img: np.ndarray, amount: float, radius: float = 1.0) -> np.nda
 
 if _DENOISE_AVAILABLE:
     register_step(ProcessingStep(
-        key="nitidezza", label="Nitidezza dei bordi", short="Nitidezza",
-        category=CAT_NOISE, order=70, modalities=("MR",), experimental=True,
+        key="nitidezza_bordi", label="Nitidezza dei bordi (filtro)", short="Bordi",
+        category=CAT_SHARP, order=75, group="nitidezza", modalities=("MR",), experimental=True,
         strength=Strength(0.1, 1.0, 0.3, 0.1, label="Forza"),
         run=lambda img, series, stride, strength: sharpen_edges(img, strength, max(1.0, 0.8 * stride)),
         tooltip="Rende più ripidi i bordi già presenti, dopo la riduzione del rumore.\n"

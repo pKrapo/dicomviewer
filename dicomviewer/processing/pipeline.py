@@ -16,7 +16,7 @@ nel modulo di una nuova rete:
 
 Il pannello mostra automaticamente la nuova voce. L'ordine di applicazione non
 dipende dall'ordine dei clic ma da `order`: prima le correzioni degli artefatti,
-poi la riduzione del rumore. Le voci con lo stesso `group` si escludono a vicenda
+poi la riduzione del rumore, poi la nitidezza. Le voci con lo stesso `group` si escludono a vicenda
 (due denoiser in fila non hanno senso).
 
 Il risultato di ogni combinazione è un `CachedFilter`: slice in cache e slice
@@ -38,8 +38,9 @@ from .cache import CachedFilter, choose_stride
 
 CAT_ARTIFACTS = "Correzione artefatti"
 CAT_NOISE = "Riduzione del rumore"
+CAT_SHARP = "Nitidezza"
 CAT_OTHER = "Altro"
-CATEGORIES = [CAT_ARTIFACTS, CAT_NOISE, CAT_OTHER]
+CATEGORIES = [CAT_ARTIFACTS, CAT_NOISE, CAT_SHARP, CAT_OTHER]
 
 
 @dataclass(frozen=True)
