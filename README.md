@@ -89,13 +89,17 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
     è limitata a 0,6 per non appiattire i dettagli piccoli;
   - *Rete neurale v2 (sperimentale)*, per TC e RM: piccola U-Net eseguita con ONNX Runtime.
     In TC è addestrata su coppie reali dose piena / bassa dose (Mayo Clinic LDCT, CC BY 4.0),
-    in RM su volumi pubblici BraTS con rumore noto. Nei test toglie più rumore di BM3D senza
+    in RM su BraTS, RM reali del rachide (Mendeley Data) e di 10 distretti (IDC/TCIA) con
+    rumore noto, più ripetizioni reali della stessa sezione (M4Raw): tutti CC BY. Nei test toglie più rumore di BM3D senza
     creare macchie false e conserva noduli e tumori veri. Intensità iniziale 1,0 in TC e 0,6
     in RM (oltre, in RM i dettagli di 1-2 pixel si attenuano). Da confrontare sempre con
     l'originale.
   - *Rete neurale v2 + mappa di incertezza*: come sopra, e colora in rosso le zone dove la
     rete stessa stima di poter sbagliare di più (es. osso molto denso, bordi del liquor):
     lì conviene guardare l'immagine originale.
+  - *Nitidezza dei bordi (filtro)* (solo RM, riquadro *Nitidezza*, alternativa alla rete di nitidezza), da combinare dopo un denoiser: rende più ripidi i bordi
+    già presenti, solo dove c'è un bordo vero, senza amplificare il rumore delle zone uniformi.
+    Forza consigliata 0,3; oltre 0,6 compare un alone sui bordi netti.
   - *Rimozione artefatto di Gibbs (solo RM)*, combinabile con un denoiser (anche la rete v2): toglie le
     righe parallele ai bordi netti dovute al troncamento del k-space (Kellner et al. 2016),
     che sulle T2 del midollo possono simulare una siringomielia. Lavora alla risoluzione

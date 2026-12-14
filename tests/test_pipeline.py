@@ -39,6 +39,10 @@ class FakeSeries:
 @pytest.fixture
 def steps(monkeypatch):
     """Elaborazioni finte e veloci, per provare la catena senza bm3d/onnx."""
+    from dicomviewer.processing import cache as C
+    C._BG.submit(lambda: None).result()  # aspetta i calcoli anticipati dei test precedenti
+    with P._FILTERS_LOCK:
+        P._FILTERS.clear()  # niente cache condivisa tra un test e l'altro (stessi percorsi finti)
     reg = {}
     monkeypatch.setattr(P, "_STEPS", reg)
     P.register_step(P.ProcessingStep("art", "Artefatto", category=P.CAT_ARTIFACTS, order=10,

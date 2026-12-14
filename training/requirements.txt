@@ -1,0 +1,12 @@
+# Addestramento della rete di denoising (non serve per usare il viewer)
+torch>=2.3
+numpy
+scipy
+nibabel
+pydicom>=3.0
+h5py
+idc-index
+remotezip
+requests
+onnx
+onnxruntime
