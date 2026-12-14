@@ -100,6 +100,12 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
     righe parallele ai bordi netti dovute al troncamento del k-space (Kellner et al. 2016),
     che sulle T2 del midollo possono simulare una siringomielia. Lavora alla risoluzione
     realmente acquisita, stimata dallo spettro dell'immagine.
+  - *Rete di nitidezza (contorni)*, sperimentale, per TC e RM, nel riquadro *Nitidezza*: va
+    applicata dopo un denoiser. Una piccola rete riconosce i contorni anatomici veri (più
+    forti del rumore) e solo lì applica un filtro di nitidezza; il risultato non supera mai i
+    valori dei pixel vicini, quindi non crea aloni né macchie nuove e non amplifica il rumore
+    nelle zone uniformi. Addestrata su 261 serie TC e RM pubbliche di ~35 distretti (Imaging
+    Data Commons, CC BY). Intensità 1 consigliata, fino a 2.
 
   La prima immagine richiede qualche secondo, le slice vicine vengono calcolate in anticipo.
   Uso sperimentale, solo visualizzazione. `bm3d` è gratuito solo per uso non commerciale.
