@@ -75,6 +75,19 @@ def _run(sess, x3: np.ndarray):
     return mean, np.sqrt(var)
 
 
+LOCAL_LIMIT = 7  # lato della finestra del limite locale (RM)
+
+
+def _local_ext(img: np.ndarray, op, k: int = LOCAL_LIMIT) -> np.ndarray:
+    """Minimo/massimo locale k x k (separabile, solo numpy)."""
+    r = k // 2
+    p = np.pad(img, r, mode="edge")
+    w = np.lib.stride_tricks.sliding_window_view(p, k, axis=0)
+    t = op.reduce(w, axis=-1)
+    w = np.lib.stride_tricks.sliding_window_view(t, k, axis=1)
+    return op.reduce(w, axis=-1)
+
+
 def net2_denoise(slices: np.ndarray, modality: str, stride: int = 1,
                  strength: Optional[float] = None) -> tuple[np.ndarray, np.ndarray]:
     """slices: (3, H, W) in unità native (HU o intensità RM), slice centrale = quella da filtrare.
@@ -105,6 +118,11 @@ def net2_denoise(slices: np.ndarray, modality: str, stride: int = 1,
         m, u = _run(sess, np.stack([a, b, c]))
         ms.append(b + strength * (m - b)); us.append(u)
     out = pd_merge(ms, stride, shape, x3[1]) * scale
+    # La rete v2.4 ha imparato dalle coppie OpenNeuro che l'aria ha un fondo di rumore
+    # positivo (Rician): su apparecchi che azzerano il fondo (es. Philips) accenderebbe
+    # un velo grigio fuori dal corpo. Il risultato resta quindi entro il minimo e il
+    # massimo locali (7x7) dell'immagine originale.
+    out = np.clip(out, _local_ext(img, np.minimum), _local_ext(img, np.maximum))
     unc = pd_merge(us, stride, shape, np.zeros_like(x3[1])) * scale
     return np.where(valid, out, img).astype(np.float32), np.where(valid, unc, 0).astype(np.float32)
 
