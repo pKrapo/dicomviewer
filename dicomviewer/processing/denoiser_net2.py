@@ -7,7 +7,9 @@ rete v1 (Neighbor2Neighbor, solo RM), che sul fantoccio uniforme creava macchie 
 - RM: addestrata su volumi pubblici (BraTS, MSD Task01), RM reali del rachide lombare
   (Mendeley Data, Lumbar Spine MRI Dataset, CC BY 4.0) e di 10 distretti (IDC/TCIA,
   CC BY) con rumore Rician noto, più coppie con rumore vero: ripetizioni della stessa
-  sezione del dataset M4Raw (Zenodo, CC BY 4.0, RM a basso campo);
+  sezione del dataset M4Raw (Zenodo, CC BY 4.0, RM a basso campo) e, dalla versione 2.4,
+  TSE 2D a 3T ripetuti nella stessa seduta (5 dataset OpenNeuro, CC0, ~100 soggetti,
+  una ripetizione come ingresso e l'altra come bersaglio, passate dal pixel shuffle come nel viewer);
 - ingresso a 3 slice (z-d, z, z+d). Nei test le slice vicine non miglioravano il
   risultato (slice spesse in RM, rumore correlato tra slice in TC): il viewer passa
   3 volte la slice corrente;
@@ -167,7 +169,7 @@ if any(AVAILABLE.values()):
     _strength = Strength(0.1, 1.0, STRENGTH["CT"], 0.1, label="Intensità",
                          defaults={m: STRENGTH[m] for m in MODELS})
     _tip = ("Rete addestrata su TC vere a dose piena e bassa dose (Mayo LDCT) e su RM\n"
-            "pubbliche di molti distretti e su ripetizioni reali (M4Raw). Nei test toglie più rumore di BM3D senza macchie false.\n"
+            "pubbliche di molti distretti e su ripetizioni reali (M4Raw, TSE 3T OpenNeuro). Nei test toglie più rumore di BM3D senza macchie false.\n"
             "Intensità: quanto del risultato mescolare all'originale (consigliata 1,0 in TC,\n"
             "0,6 in RM: oltre, in RM i dettagli di 1-2 pixel si attenuano). Sperimentale.")
     register_step(ProcessingStep(
