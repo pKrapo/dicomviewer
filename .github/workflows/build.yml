@@ -20,9 +20,11 @@ jobs:
       matrix:
         # standard: viewer di base. denoise: versione separata con riduzione del rumore
         variant: [standard, denoise]
-        # Mac Intel solo per i rilasci (tag v*): i runner macos-15-intel sono spesso
-        # non disponibili e facevano fallire le PR con job "cancelled" in coda.
-        target: ${{ fromJSON(startsWith(github.ref, 'refs/tags/v') && '[{"os":"windows-latest","name":"windows-x64"},{"os":"macos-15","name":"macos-arm64"},{"os":"macos-15-intel","name":"macos-x64"}]' || '[{"os":"windows-latest","name":"windows-x64"},{"os":"macos-15","name":"macos-arm64"}]') }}
+        # PR e push su main: Windows + Mac Intel (l'app Intel gira anche su Apple Silicon
+        # con Rosetta). I runner Apple Silicon di GitHub restano spesso in coda finché il
+        # job viene annullato ("not acquired by Runner"), quindi la build arm64 parte solo
+        # nei rilasci (tag v*) o quando la si lancia a mano (workflow_dispatch).
+        target: ${{ fromJSON((startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') && '[{"os":"windows-latest","name":"windows-x64"},{"os":"macos-15-intel","name":"macos-x64"},{"os":"macos-15","name":"macos-arm64"}]' || '[{"os":"windows-latest","name":"windows-x64"},{"os":"macos-15-intel","name":"macos-x64"}]') }}
     runs-on: ${{ matrix.target.os }}
     timeout-minutes: 60
     env:
