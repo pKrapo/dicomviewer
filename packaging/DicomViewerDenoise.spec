@@ -27,7 +27,7 @@ for _f in os.listdir(_bm4d_dir):
         datas.append((os.path.join(_bm4d_dir, _f), "bm4d"))
 # modelli ONNX della rete sperimentale v2 (TC e RM)
 for _m in ("rete2_ct.onnx", "rete2_mr.onnx", "nitidezza.onnx",
-           "movimento_ginocchio.onnx", "movimento_ginocchio_rilevatore.onnx"):
+           "movimento.onnx", "movimento_rilevatore.onnx"):
     datas.append((os.path.join(ROOT, "dicomviewer", "processing", "models", _m), "dicomviewer/processing/models"))
 
 a = Analysis(

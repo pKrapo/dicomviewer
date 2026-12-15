@@ -110,12 +110,14 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
     valori dei pixel vicini, quindi non crea aloni né macchie nuove e non amplifica il rumore
     nelle zone uniformi. Addestrata su 1.435 serie TC e RM pubbliche di 47 distretti (Imaging
     Data Commons e ginocchia KMAR-50K, CC BY). Intensità 1 consigliata, fino a 2.
-  - *Movimento (rete, solo ginocchio)*, sperimentale, riquadro *Correzione artefatti*: riduce
-    fantasmi e strisce da movimento nelle RM di ginocchio. Prima un rilevatore controlla la
+  - *Movimento (rete)*, sperimentale, riquadro *Correzione artefatti*: riduce fantasmi e
+    strisce da movimento nelle RM di tutti i distretti. Prima un rilevatore controlla la
     serie: se non vede movimento l'immagine resta identica. Addestrata su movimento reale
-    (KMAR-50K, CC BY, 1.339 coppie mossa/ripetizione ferma). Nei test su 260 esami mai visti
-    corregge il 58% degli esami mossi e tocca l'8% di quelli fermi, senza strutture inventate;
-    il movimento grave viene solo attenuato. Sulle altre serie non ha effetto.
+    (KMAR-50K ginocchio, CC BY; MR-ART cervello) e simulato su RM ferme di molti distretti
+    (Imaging Data Commons). Nei test su pazienti mai visti: ginocchio 64% degli esami mossi
+    corretti e 9% dei fermi toccati, cervello tutti i mossi trovati e nessun fermo toccato;
+    nessuna struttura inventata, piccole lesioni conservate. Il movimento grave viene solo
+    attenuato.
 
   La prima immagine richiede qualche secondo, le slice vicine vengono calcolate in anticipo.
   Uso sperimentale, solo visualizzazione. `bm3d` è gratuito solo per uso non commerciale.
