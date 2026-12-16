@@ -10,6 +10,9 @@ rete v1 (Neighbor2Neighbor, solo RM), che sul fantoccio uniforme creava macchie 
   sezione del dataset M4Raw (Zenodo, CC BY 4.0, RM a basso campo) e, dalla versione 2.4,
   TSE 2D a 3T ripetuti nella stessa seduta (5 dataset OpenNeuro, CC0, ~100 soggetti,
   una ripetizione come ingresso e l'altra come bersaglio, passate dal pixel shuffle come nel viewer);
+  dalla versione 2.6 anche acquisizioni simulate in k-space (matrice acquisita diversa per asse,
+  zero-filling come le ricostruzioni Philips) su RM IDC di 27 collezioni, compresi rachide,
+  ginocchio, spalla e arti; il viewer usa un passo del pixel shuffle per asse;
 - ingresso a 3 slice (z-d, z, z+d). Nei test le slice vicine non miglioravano il
   risultato (slice spesse in RM, rumore correlato tra slice in TC): il viewer passa
   3 volte la slice corrente;
