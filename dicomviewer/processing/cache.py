@@ -4,6 +4,7 @@ from __future__ import annotations
 import threading
 from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Optional
 
 import numpy as np
 
@@ -30,6 +31,50 @@ def choose_stride(series, shape) -> int:
         ratio = max(shape) / max(acq)
         return int(np.clip(round(ratio * 1.5), 1, 3))
     return 3 if max(shape) >= 700 else 2
+
+
+def acquisition_factors(series, shape) -> Optional[tuple[float, float]]:
+    """Ingrandimento della ricostruzione rispetto alla matrice acquisita, per asse (verticale, orizzontale).
+
+    Molte RM (es. Philips) sono ricostruite con zero-filling a una matrice più grande, e con fattori
+    diversi sui due assi: AcquisitionMatrix = (frequenza righe, frequenza colonne, fase righe, fase
+    colonne); il numero di passi di fase sta sull'asse della direzione di fase (COL = verticale,
+    ROW = orizzontale), quello di frequenza sull'altro asse.
+    """
+    try:
+        import pydicom
+
+        ds = pydicom.dcmread(series.instances[0].path, stop_before_pixels=True, force=True)
+        am = [int(x) for x in (getattr(ds, "AcquisitionMatrix", None) or [])]
+        phase_dir = str(getattr(ds, "InPlanePhaseEncodingDirection", "") or "").upper()
+    except Exception:
+        return None
+    if len(am) != 4:
+        return None
+    freq = am[0] or am[1]
+    phase = am[2] or am[3]
+    if freq <= 0 or phase <= 0:
+        return None
+    if phase_dir == "ROW":
+        ay, ax = freq, phase
+    elif phase_dir == "COL":
+        ay, ax = phase, freq
+    else:
+        return None
+    return shape[0] / ay, shape[1] / ax
+
+
+def choose_axis_strides(series, shape) -> tuple[int, int]:
+    """Passo del pixel shuffle per asse (rete RM): fattore di ingrandimento arrotondato, 1..3.
+
+    Con un passo unico le serie interpolate in modo diverso sui due assi (es. assiale 336 da 268x196)
+    perdevano risoluzione vera sull'asse meno ingrandito o tenevano rumore correlato sull'altro.
+    """
+    f = acquisition_factors(series, shape)
+    if f is None:
+        s = choose_stride(series, shape)
+        return s, s
+    return tuple(int(np.clip(round(v), 1, 3)) for v in f)
 
 
 class CachedFilter(ImageFilter):

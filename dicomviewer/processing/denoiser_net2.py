@@ -30,6 +30,7 @@ import numpy as np
 import threading
 from collections import OrderedDict
 
+from .cache import choose_axis_strides
 from .denoiser import pd_merge, pd_split
 
 try:
@@ -75,10 +76,11 @@ def _run(sess, x3: np.ndarray):
     return mean, np.sqrt(var)
 
 
-def net2_denoise(slices: np.ndarray, modality: str, stride: int = 1,
+def net2_denoise(slices: np.ndarray, modality: str, stride=1,
                  strength: Optional[float] = None) -> tuple[np.ndarray, np.ndarray]:
     """slices: (3, H, W) in unità native (HU o intensità RM), slice centrale = quella da filtrare.
 
+    stride: passo del pixel shuffle, intero o (verticale, orizzontale).
     Restituisce (immagine filtrata, incertezza) nelle stesse unità.
     """
     if strength is None:
@@ -147,10 +149,26 @@ def overlay_for(img: np.ndarray) -> Optional[np.ndarray]:
     return None if m is None else m.astype(np.float32) / 255.0
 
 
+_AXIS_STRIDES: dict = {}
+
+
+def _mr_strides(series, shape, stride):
+    """RM: passo per asse dalla matrice acquisita (ricostruzioni ingrandite in modo diverso sui due assi)."""
+    key = (id(series), tuple(shape))
+    if key not in _AXIS_STRIDES:
+        try:
+            _AXIS_STRIDES[key] = choose_axis_strides(series, shape)
+        except Exception:
+            _AXIS_STRIDES[key] = (stride, stride)
+    return _AXIS_STRIDES[key]
+
+
 def run_step(img, series, stride, strength, keep_overlay=False):
     mod = (getattr(series, "modality", "") or "").upper()
     if mod not in MODELS or not AVAILABLE.get(mod) or img.ndim != 2:
         return img
+    if mod == "MR":
+        stride = _mr_strides(series, img.shape, stride)
     out, unc = net2_denoise(np.stack([img] * 3), mod, stride, strength)
     if keep_overlay:
         valid = img > -500 if mod == "CT" else img > img.min()  # TC: solo il corpo

@@ -50,17 +50,24 @@ _BM3D_LOCK = threading.Lock()
 
 
 # ----------------------------------------------------------------- algoritmo
-def pd_split(im: np.ndarray, s: int):
-    h, w = (im.shape[0] // s) * s, (im.shape[1] // s) * s
-    return [im[i:h:s, j:w:s] for i in range(s) for j in range(s)], (h, w)
+def _steps(s):
+    """Passo del pixel shuffle: un intero (uguale sui due assi) o (verticale, orizzontale)."""
+    return (int(s[0]), int(s[1])) if isinstance(s, (tuple, list)) else (int(s), int(s))
 
 
-def pd_merge(subs, s: int, shape, base: np.ndarray) -> np.ndarray:
+def pd_split(im: np.ndarray, s):
+    sy, sx = _steps(s)
+    h, w = (im.shape[0] // sy) * sy, (im.shape[1] // sx) * sx
+    return [im[i:h:sy, j:w:sx] for i in range(sy) for j in range(sx)], (h, w)
+
+
+def pd_merge(subs, s, shape, base: np.ndarray) -> np.ndarray:
+    sy, sx = _steps(s)
     out = base.copy()
     k = 0
-    for i in range(s):
-        for j in range(s):
-            out[i:shape[0]:s, j:shape[1]:s] = subs[k]
+    for i in range(sy):
+        for j in range(sx):
+            out[i:shape[0]:sy, j:shape[1]:sx] = subs[k]
             k += 1
     return out
 
