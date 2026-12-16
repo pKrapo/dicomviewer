@@ -99,3 +99,25 @@ def test_strength_blends_with_original():
     full, _ = N.net2_denoise(np.stack([noisy] * 3), "MR", 1, 1.0)
     half, _ = N.net2_denoise(np.stack([noisy] * 3), "MR", 1, 0.5)
     assert np.allclose(half, noisy + 0.5 * (full - noisy), atol=1e-3)
+
+
+def test_adaptive_full_on_flat_and_gentle_on_edges():
+    """Forza adattiva (RM): nelle zone piatte come la forza piena, sui bordi più vicina all'originale."""
+    clean = np.full((160, 160), 100.0, np.float32)
+    clean[:, 80:] = 300.0  # bordo netto
+    noisy = (clean + RNG.normal(0, 10, clean.shape)).astype(np.float32)
+    x3 = np.stack([noisy] * 3)
+    full, _ = N.net2_denoise(x3, "MR", 1, 0.9)
+    ad, _ = N.net2_denoise(x3, "MR", 1, 0.9, adaptive=True)
+    flat = (slice(20, 140), slice(10, 60))
+    assert ad[flat].std() < 1.15 * full[flat].std()          # zone piatte: pulita come la forza piena
+    edge = (slice(20, 140), slice(77, 83))
+    assert np.abs(ad[edge] - noisy[edge]).mean() < np.abs(full[edge] - noisy[edge]).mean()
+    lab, _ = label(np.abs(ad[flat] - 100) > 10)                # nessuna macchia nuova
+    assert np.bincount(lab.ravel())[1:].max(initial=0) < 9
+
+
+def test_adaptive_step_registered_mr_only():
+    from dicomviewer.processing.pipeline import get_step
+    s = get_step("rete_v2_dettaglio")
+    assert s.modalities == ("MR",) and s.strength.default == 0.9

@@ -10,6 +10,9 @@ rete v1 (Neighbor2Neighbor, solo RM), che sul fantoccio uniforme creava macchie 
   sezione del dataset M4Raw (Zenodo, CC BY 4.0, RM a basso campo) e, dalla versione 2.4,
   TSE 2D a 3T ripetuti nella stessa seduta (5 dataset OpenNeuro, CC0, ~100 soggetti,
   una ripetizione come ingresso e l'altra come bersaglio, passate dal pixel shuffle come nel viewer);
+  dalla versione 2.6 anche acquisizioni simulate in k-space (matrice acquisita diversa per asse,
+  zero-filling come le ricostruzioni Philips) su RM IDC di 27 collezioni, compresi rachide,
+  ginocchio, spalla e arti; il viewer usa un passo del pixel shuffle per asse;
 - ingresso a 3 slice (z-d, z, z+d). Nei test le slice vicine non miglioravano il
   risultato (slice spesse in RM, rumore correlato tra slice in TC): il viewer passa
   3 volte la slice corrente;
@@ -30,7 +33,8 @@ import numpy as np
 import threading
 from collections import OrderedDict
 
-from .denoiser import pd_merge, pd_split
+from .cache import choose_axis_strides
+from .denoiser import _steps, pd_merge, pd_split
 
 try:
     import onnxruntime as _ort
@@ -41,13 +45,16 @@ else:
     _IMPORT_ERROR = ""
 
 MODELS = {"CT": "rete2_ct.onnx", "MR": "rete2_mr.onnx"}
+# Variante RM "preserva il dettaglio": v2.6 riaddestrata con una perdita che penalizza la perdita di
+# gradienti ed energia fine (bersagli puliti), usata con la forza adattiva per zona.
+DETAIL_MODEL = "rete2_mr_dettaglio.onnx"
 # Forza per modalità: in RM a forza piena i dettagli di 1-2 pixel si attenuano
 # (conservati ~60%); a 0,6 il dettaglio è come la rete v1 ma senza macchie false.
 STRENGTH = {"CT": 1.0, "MR": 0.6}
 
 
 def model_path(modality: str) -> str:
-    name = MODELS[modality]
+    name = MODELS.get(modality, modality)
     base = getattr(sys, "_MEIPASS", None)
     if base:  # app impacchettata con PyInstaller
         return os.path.join(base, "dicomviewer", "processing", "models", name)
@@ -55,6 +62,7 @@ def model_path(modality: str) -> str:
 
 
 AVAILABLE = {m: _ort is not None and os.path.exists(model_path(m)) for m in MODELS}
+DETAIL_AVAILABLE = _ort is not None and os.path.exists(model_path(DETAIL_MODEL))
 _sessions: dict = {}
 
 
@@ -75,17 +83,38 @@ def _run(sess, x3: np.ndarray):
     return mean, np.sqrt(var)
 
 
-def net2_denoise(slices: np.ndarray, modality: str, stride: int = 1,
-                 strength: Optional[float] = None) -> tuple[np.ndarray, np.ndarray]:
+def adaptive_strength(x: np.ndarray, d: np.ndarray, valid: np.ndarray, stride, smax: float,
+                      smin_ratio: float = 1 / 3, t0: float = 3.0, t1: float = 10.0) -> np.ndarray:
+    """Forza per pixel che preserva il dettaglio: piena (smax) nelle zone piatte, ridotta fino a
+    smax*smin_ratio sulle strutture. La struttura si riconosce confrontando il gradiente
+    dell'immagine filtrata con il gradiente del rumore tolto (x - d), misurati allo stesso modo:
+    così la soglia non dipende da quanto il rumore è correlato o l'immagine interpolata."""
+    from scipy.ndimage import gaussian_filter, sobel
+
+    s = max(_steps(stride)) * 0.5
+    ds = gaussian_filter(d, s)
+    r = gaussian_filter(x - d, s)
+    g = np.hypot(sobel(ds, 0), sobel(ds, 1))
+    gr = np.hypot(sobel(r, 0), sobel(r, 1))
+    gn = float(np.median(gr[valid] if valid.sum() > 1000 else gr)) + 1e-8
+    z = gaussian_filter(np.clip((g / gn - t0) / (t1 - t0), 0, 1), 1.0)
+    return (smax - smax * (1 - smin_ratio) * z).astype(np.float32)
+
+
+def net2_denoise(slices: np.ndarray, modality: str, stride=1,
+                 strength: Optional[float] = None,
+                 adaptive: bool = False) -> tuple[np.ndarray, np.ndarray]:
     """slices: (3, H, W) in unità native (HU o intensità RM), slice centrale = quella da filtrare.
 
+    stride: passo del pixel shuffle, intero o (verticale, orizzontale).
+    adaptive (solo RM): forza per zona, `strength` nelle zone piatte e un terzo sulle strutture.
     Restituisce (immagine filtrata, incertezza) nelle stesse unità.
     """
     if strength is None:
         strength = STRENGTH[modality]
     slices = np.asarray(slices, np.float32)
     img = slices[1]
-    sess = _session(modality)
+    sess = _session(DETAIL_MODEL if (adaptive and modality == "MR" and DETAIL_AVAILABLE) else modality)
     if modality == "CT":
         valid = img > -1500                       # fuori dal cerchio di ricostruzione
         x3 = np.clip(slices, -1024, 3071) / 1000.0
@@ -103,8 +132,12 @@ def net2_denoise(slices: np.ndarray, modality: str, stride: int = 1,
     ms, us = [], []
     for a, b, c in zip(*subs):
         m, u = _run(sess, np.stack([a, b, c]))
-        ms.append(b + strength * (m - b)); us.append(u)
-    out = pd_merge(ms, stride, shape, x3[1]) * scale
+        ms.append(b + (1.0 if adaptive else strength) * (m - b)); us.append(u)
+    out = pd_merge(ms, stride, shape, x3[1])
+    if adaptive:
+        x = x3[1]
+        out = x + adaptive_strength(x, out, valid, stride, strength) * (out - x)
+    out = out * scale
     unc = pd_merge(us, stride, shape, np.zeros_like(x3[1])) * scale
     return np.where(valid, out, img).astype(np.float32), np.where(valid, unc, 0).astype(np.float32)
 
@@ -147,11 +180,27 @@ def overlay_for(img: np.ndarray) -> Optional[np.ndarray]:
     return None if m is None else m.astype(np.float32) / 255.0
 
 
-def run_step(img, series, stride, strength, keep_overlay=False):
+_AXIS_STRIDES: dict = {}
+
+
+def _mr_strides(series, shape, stride):
+    """RM: passo per asse dalla matrice acquisita (ricostruzioni ingrandite in modo diverso sui due assi)."""
+    key = (id(series), tuple(shape))
+    if key not in _AXIS_STRIDES:
+        try:
+            _AXIS_STRIDES[key] = choose_axis_strides(series, shape)
+        except Exception:
+            _AXIS_STRIDES[key] = (stride, stride)
+    return _AXIS_STRIDES[key]
+
+
+def run_step(img, series, stride, strength, keep_overlay=False, adaptive=False):
     mod = (getattr(series, "modality", "") or "").upper()
     if mod not in MODELS or not AVAILABLE.get(mod) or img.ndim != 2:
         return img
-    out, unc = net2_denoise(np.stack([img] * 3), mod, stride, strength)
+    if mod == "MR":
+        stride = _mr_strides(series, img.shape, stride)
+    out, unc = net2_denoise(np.stack([img] * 3), mod, stride, strength, adaptive=adaptive and mod == "MR")
     if keep_overlay:
         valid = img > -500 if mod == "CT" else img > img.min()  # TC: solo il corpo
         m = (overlay_from_uncertainty(unc, valid, mod) * 255).astype(np.uint8)
@@ -186,5 +235,15 @@ if any(AVAILABLE.values()):
                        "lì conviene guardare l'immagine originale.",
         run=lambda img, series, stride, strength: run_step(img, series, stride, strength, True),
     ))
+    if AVAILABLE["MR"] and DETAIL_AVAILABLE:
+        register_step(ProcessingStep(
+            key="rete_v2_dettaglio", label="Rete neurale v2, preserva il dettaglio", short="Rete v2 dettaglio",
+            category=CAT_NOISE, order=53, group="rumore", modalities=("MR",), experimental=True,
+            strength=Strength(0.3, 1.0, 0.9, 0.1, label="Intensità"),
+            tooltip="Rete v2.6 addestrata a non smussare, con forza diversa per zona decisa analizzando l'immagine:\n"
+                    "piena nelle zone piatte (dove c'è solo rumore), un terzo sui contorni e sulle\n"
+                    "strutture fini, che così non vengono smussate. Intensità = forza nelle zone piatte.",
+            run=lambda img, series, stride, strength: run_step(img, series, stride, strength, adaptive=True),
+        ))
 else:  # pragma: no cover
     print(f"Rete v2 non disponibile: {_IMPORT_ERROR or 'modelli mancanti'}")
