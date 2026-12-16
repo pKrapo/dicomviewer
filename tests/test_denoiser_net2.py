@@ -121,3 +121,16 @@ def test_adaptive_step_registered_mr_only():
     from dicomviewer.processing.pipeline import get_step
     s = get_step("rete_v2_dettaglio")
     assert s.modalities == ("MR",) and s.strength.default == 0.9
+
+
+@pytest.mark.parametrize("adaptive", [False, True])
+def test_no_gray_halo_on_black_background(adaptive):
+    """Fondo quasi nero (Philips con soppressione del grasso): la rete non deve accendere un alone grigio."""
+    yy, xx = np.mgrid[:192, :192]
+    body = ((yy - 96) / 60.0) ** 2 + ((xx - 96) / 75.0) ** 2 < 1
+    img = np.where(body, 800 + RNG.normal(0, 40, body.shape), np.abs(RNG.normal(0, 4, body.shape))).astype(np.float32)
+    out, _ = N.net2_denoise(np.stack([img] * 3), "MR", 1, 0.9, adaptive=adaptive)
+    far = ((yy - 96) / 80.0) ** 2 + ((xx - 96) / 95.0) ** 2 > 1
+    assert out[far].mean() < img[far].mean() + 0.005 * 800
+    rim = (((yy - 96) / 64.0) ** 2 + ((xx - 96) / 79.0) ** 2 > 1) & ~far  # aria a ridosso della cute
+    assert out[rim].mean() < img[rim].mean() + 0.02 * 800
