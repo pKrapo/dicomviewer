@@ -83,6 +83,30 @@ def _run(sess, x3: np.ndarray):
     return mean, np.sqrt(var)
 
 
+LOCAL_LIMIT = 7  # lato della finestra del limite locale (RM)
+
+
+def _local_ext(img: np.ndarray, op, k: int = LOCAL_LIMIT) -> np.ndarray:
+    """Minimo/massimo locale k x k (separabile, solo numpy)."""
+    r = k // 2
+    p = np.pad(img, r, mode="edge")
+    w = np.lib.stride_tricks.sliding_window_view(p, k, axis=0)
+    t = op.reduce(w, axis=-1)
+    w = np.lib.stride_tricks.sliding_window_view(t, k, axis=1)
+    return op.reduce(w, axis=-1)
+
+
+def _box_mean(img: np.ndarray, k: int = 3) -> np.ndarray:
+    """Media locale k x k (solo numpy)."""
+    r = k // 2
+    p = np.pad(img, r, mode="edge")
+    w = np.lib.stride_tricks.sliding_window_view(p, (k, k))
+    return w.mean(axis=(-1, -2))
+
+
+DARK_LEVEL = 0.03  # frazione del 99,5° percentile sotto cui una zona è "aria"/fondo scuro
+
+
 def adaptive_strength(x: np.ndarray, d: np.ndarray, valid: np.ndarray, stride, smax: float,
                       smin_ratio: float = 1 / 3, t0: float = 3.0, t1: float = 10.0) -> np.ndarray:
     """Forza per pixel che preserva il dettaglio: piena (smax) nelle zone piatte, ridotta fino a
@@ -137,6 +161,17 @@ def net2_denoise(slices: np.ndarray, modality: str, stride=1,
     if adaptive:
         x = x3[1]
         out = x + adaptive_strength(x, out, valid, stride, strength) * (out - x)
+    # La rete ha imparato da coppie 3T che l'aria ha un fondo di rumore positivo (Rician): su
+    # apparecchi che azzerano quasi il fondo (es. Philips, soprattutto con soppressione del
+    # grasso) accenderebbe un alone grigio fuori dal corpo, più forte con "preserva il
+    # dettaglio" che nelle zone piatte usa la forza piena. Il risultato resta quindi entro il
+    # minimo e il massimo locali (7x7) dell'immagine originale.
+    # Nelle zone scure (fondo, aria a ridosso della cute) la rete può solo abbassare il valore
+    # verso la media locale dell'originale, mai accendere segnale.
+    x = x3[1]
+    out = np.clip(out, _local_ext(x, np.minimum), _local_ext(x, np.maximum))
+    m3 = _box_mean(x, 3)
+    out = np.where(m3 < DARK_LEVEL, np.minimum(out, np.maximum(m3, 0)), out)
     out = out * scale
     unc = pd_merge(us, stride, shape, np.zeros_like(x3[1])) * scale
     return np.where(valid, out, img).astype(np.float32), np.where(valid, unc, 0).astype(np.float32)
