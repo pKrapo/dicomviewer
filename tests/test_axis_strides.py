@@ -47,6 +47,11 @@ def test_factors_follow_phase_direction(tmp_path, acq, pdir, shape, factors, str
     assert choose_axis_strides(s, shape) == strides
 
 
+def test_reformatted_image_falls_back(tmp_path):
+    s = _series(tmp_path, [0, 268, 196, 0], "ROW", 336, 336)
+    assert acquisition_factors(s, (120, 336)) is None  # MPR: forma diversa dalla serie
+
+
 def test_missing_matrix_falls_back_to_single_stride(tmp_path):
     s = _series(tmp_path, [0, 0, 0, 0], "ROW", 512, 512)
     assert acquisition_factors(s, (512, 512)) is None

@@ -49,7 +49,8 @@ def acquisition_factors(series, shape) -> Optional[tuple[float, float]]:
         phase_dir = str(getattr(ds, "InPlanePhaseEncodingDirection", "") or "").upper()
     except Exception:
         return None
-    if len(am) != 4:
+    rows, cols = int(getattr(ds, "Rows", 0) or 0), int(getattr(ds, "Columns", 0) or 0)
+    if len(am) != 4 or (rows, cols) != tuple(shape):  # es. ricostruzioni MPR: geometria diversa
         return None
     freq = am[0] or am[1]
     phase = am[2] or am[3]
