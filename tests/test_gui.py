@@ -7,7 +7,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QMessageBox  # noqa: E402
 
@@ -235,3 +235,42 @@ def test_series_dialog_fov(win):
     assert m.preview.width == p.width  # l'anteprima mostra il nuovo FOV
     assert p.width < auto.width
     dlg.reject()
+
+
+def test_double_click_maximizes_and_restores(win):
+    win.set_layout(2, 2)
+    vp = win.viewports[1]
+    w0 = vp.width()
+    QTest.mouseDClick(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                      vp.rect().center())
+    QTest.qWait(50)
+    assert win.maximized is vp and vp.width() > 1.6 * w0
+    assert not win.viewports[0].isVisible()
+    QTest.mouseDClick(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                      vp.rect().center())
+    QTest.qWait(50)
+    assert win.maximized is None and (win.rows, win.cols) == (2, 2)
+    assert all(v.isVisible() for v in win.viewports[:4]) and abs(vp.width() - w0) <= 2
+
+
+def test_mpr_curve_tool(win):
+    s = [s for s in win.series_by_key.values() if s.description == "Torace 1.25mm"][0]
+    win.open_mpr(s)
+    wait_for(lambda: win.current_mpr() is not None)
+    m = win.current_mpr()
+    v = m.views[0]
+    m.a_curve.setChecked(True)
+    for dx, dy in ((-60, 20), (0, -30), (60, 20)):
+        QTest.mouseClick(v, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         v.rect().center() + QPoint(dx, dy))
+    assert len(m.curve_pts) == 3 and m.curve_k == 0
+    QTest.keyClick(v, Qt.Key.Key_Return)
+    assert len(m.curve_windows) == 1
+    cw = m.curve_windows[0]
+    assert cw.view.img is not None and cw.view.img.shape[1] > 10
+    m.set_window(100, 500)
+    assert (cw.view.center, cw.view.width_) == (100, 500)
+    assert m._maximized is None  # in modalità curva il doppio clic non ingrandisce
+    cw.close()
+    m.a_curve.setChecked(False)
+    assert not m.curve_pts

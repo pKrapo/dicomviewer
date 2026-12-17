@@ -355,6 +355,17 @@ def _fit(p):
     p.drawRect(QRectF(22, 22, 20, 20))
 
 
+def _curve(p):
+    _pen(p, ACCENT, 5)
+    path = QPainterPath(QPointF(8, 46))
+    path.cubicTo(14, 10, 50, 10, 56, 46)
+    p.drawPath(path)
+    p.setPen(QPen(DARK, 2.5))
+    p.setBrush(FG)
+    for x, y in ((8, 46), (20, 22), (44, 22), (56, 46)):
+        p.drawEllipse(QPointF(x, y), 6, 6)
+
+
 _DRAW = {
     "open": _folder, "media": _disc, "export": _export, "image": _image,
     "layout": _grid(3, 3, {(r, c) for r in range(2) for c in range(2)}),
@@ -364,7 +375,7 @@ _DRAW = {
     "mpr": _cube, "reset": _reset, "invert": _invert, "info": _info,
     "orientation": _orientation, "panel": _sliders, "original": _eye, "help": _help,
     "close": _close, "quit": _quit, "keys": _keyboard, "zoom_value": _zoom_value,
-    "fit": _fit,
+    "fit": _fit, "curve": _curve,
 }
 
 _CACHE: dict[str, QIcon] = {}

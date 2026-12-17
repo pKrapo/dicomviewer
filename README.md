@@ -75,6 +75,12 @@ Viewer DICOM multipiattaforma (macOS e Windows) scritto in Python + Qt (PySide6)
 - **Zoom scrivibile**: clic sulla scritta `Zoom: …x` (sotto W/L), oppure `Maiusc+Z`
   (*Visualizza → Scrivi lo zoom…*) o clic destro → *Scrivi lo zoom…*. 1x = immagine
   adattata alla finestra; pulsanti rapidi 0,5x–4x e *Adatta*. Funziona anche nell'MPR.
+- **Doppio clic** su una finestra: la mostra da sola, grande come in un layout 1×1; un
+  secondo doppio clic torna al layout di prima. Vale anche per le viste dell'MPR.
+- **MPR curva**: nella scheda MPR, pulsante *MPR curva*; si cliccano i punti su una vista
+  (per esempio l'arcata dentaria su un'assiale) e con doppio clic o Invio si apre la
+  ricostruzione "srotolata" lungo la curva (tipo panoramica), con spostamento laterale
+  (rotella), spessore (media/MIP/MinIP) e salvataggio dell'immagine.
 - **Icone** accanto alle scritte nella barra degli strumenti e nei menu, e **schermata di
   caricamento** all'avvio (utile su Windows, dove l'apertura richiede qualche secondo).
 - Finestra/livello (preset TC F2–F8), zoom, pan, inversione, valore HU sotto il cursore,

@@ -542,7 +542,7 @@ class MainWindow(QMainWindow):
             "Zoom: Ctrl + rotella, pinch sul trackpad o strumento Zoom (Z) —\n"
             "    clic sul valore dello zoom (o Maiusc+Z) per scriverlo\n"
             "Tasto centrale: sposta\n"
-            "Doppio clic: ingrandisce/riduce la finestra\n"
+            "Doppio clic: la finestra a tutto schermo (come 1×1), di nuovo: torna al layout\n"
             "↑ ↓ / PagSu PagGiù / Home Fine: scorre le immagini\n"
             "Tab: finestra successiva\n"
             "S: attiva/disattiva sincronizzazione\n"
@@ -562,6 +562,9 @@ class MainWindow(QMainWindow):
             "MPR: trascina il centro del mirino per spostarlo, una linea per\n"
             "traslare quel piano, un cerchietto per ruotare i piani (paracoronali,\n"
             "parasagittali, parassiali, doppio obliqui). \"Piani standard\" ripristina.\n"
+            "MPR curva: attiva \"MPR curva\", clicca i punti su una vista (es. l'arcata\n"
+            "dentaria su un'assiale), doppio clic o Invio per aprire la ricostruzione;\n"
+            "Backspace toglie l'ultimo punto, Esc annulla.\n"
             "\"Crea serie…\" genera una nuova serie dal piano della vista attiva e la\n"
             "salva in DICOM (e, se vuoi, in PNG/JPEG/TIFF/BMP o NumPy)."
         ))
@@ -612,14 +615,27 @@ class MainWindow(QMainWindow):
         return self.viewports[: self.rows * self.cols]
 
     def _toggle_maximize(self, vp: Viewport):
+        """Doppio clic: la finestra occupa tutta la griglia (come 1×1); di nuovo: layout di prima."""
+        shown = self.viewports[: self.rows * self.cols]
         if self.maximized is None:
-            for v in self.visible_viewports():
+            if vp not in shown or len(shown) == 1:
+                return
+            for v in shown:
                 if v is not vp:
                     v.hide()
+            # occupa tutte le righe e colonne (nascondere le altre non basta: la griglia
+            # mantiene le proporzioni delle righe/colonne vuote)
+            self.grid.removeWidget(vp)
+            self.grid.addWidget(vp, 0, 0, self.rows, self.cols)
             self.maximized = vp
         else:
+            big = self.maximized
             self.maximized = None
-            for v in self.viewports[: self.rows * self.cols]:
+            if big in shown:
+                i = shown.index(big)
+                self.grid.removeWidget(big)
+                self.grid.addWidget(big, i // self.cols, i % self.cols)
+            for v in shown:
                 v.show()
         self.set_active(vp)
         self.update_references()
