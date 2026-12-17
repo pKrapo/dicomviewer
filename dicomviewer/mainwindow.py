@@ -28,6 +28,7 @@ from .geometry import are_parallel, nearest_slice, reference_line, same_frame
 from .mpr import MPRWidget
 from .sync import SyncManager
 from .volume import VolumeError, build_volume
+from .icons import icon
 from .widgets import LayoutPicker
 from .viewport import OVERLAY_SIZES, OVERLAY_STYLE, SERIES_MIME, WINDOW_PRESETS, Viewport
 
@@ -301,24 +302,28 @@ class MainWindow(QMainWindow):
     def _build_actions(self):
         tb = QToolBar("Strumenti")
         tb.setObjectName("main_toolbar")
-        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        tb.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        tb.setIconSize(QSize(18, 18))
         self.addToolBar(tb)
 
         file_menu = self.menuBar().addMenu("&File")
-        a_open = QAction("Apri cartella…", self, shortcut=QKeySequence.StandardKey.Open)
+        a_open = QAction(icon("open"), "Apri cartella…", self, shortcut=QKeySequence.StandardKey.Open)
         a_open.triggered.connect(self.open_folder_dialog)
-        a_cd = QAction("Importa da CD/DVD/USB…", self, shortcut="Ctrl+D")
+        a_cd = QAction(icon("media"), "Importa da CD/DVD/USB…", self, shortcut="Ctrl+D")
         a_cd.triggered.connect(self.import_from_media)
-        a_clear = QAction("Chiudi tutti gli studi", self)
+        a_clear = QAction(icon("close"), "Chiudi tutti gli studi", self)
         a_clear.triggered.connect(self.clear_all)
-        a_quit = QAction("Esci", self, shortcut=QKeySequence.StandardKey.Quit)
+        a_quit = QAction(icon("quit"), "Esci", self, shortcut=QKeySequence.StandardKey.Quit)
         a_quit.triggered.connect(self.close)
+        # nella barra degli strumenti scritte brevi (le icone dicono il resto)
+        a_open.setIconText("Apri")
+        a_cd.setIconText("CD/USB")
         for a in (a_open, a_cd):
             file_menu.addAction(a)
             tb.addAction(a)
-        a_export = QAction("Esporta serie attiva…", self, shortcut="Ctrl+E")
+        a_export = QAction(icon("export"), "Esporta serie attiva…", self, shortcut="Ctrl+E")
         a_export.triggered.connect(lambda: self.active and self._export_viewport(self.active))
-        a_save = QAction("Salva immagine corrente…", self, shortcut="Ctrl+S")
+        a_save = QAction(icon("image"), "Salva immagine corrente…", self, shortcut="Ctrl+S")
         a_save.triggered.connect(self._save_current_image)
         file_menu.addAction(a_export)
         file_menu.addAction(a_save)
@@ -328,7 +333,7 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
 
         view_menu = self.menuBar().addMenu("&Visualizza")
-        lay_menu = view_menu.addMenu("Layout")
+        lay_menu = view_menu.addMenu(icon("layout"), "Layout")
         group = QActionGroup(self)
         for r, c in LAYOUTS:
             if c == 1 and r > 1:
@@ -341,6 +346,9 @@ class MainWindow(QMainWindow):
         self.layout_group = group
         # pulsante con griglia 4×4 (come nei PACS)
         self.layout_button = QToolButton()
+        self.layout_button.setIcon(icon("layout"))
+        self.layout_button.setText("Layout")
+        self.layout_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         self.layout_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         picker_menu = QMenu(self.layout_button)
         self.layout_picker = LayoutPicker()
@@ -352,9 +360,11 @@ class MainWindow(QMainWindow):
         self.layout_button.setToolTip("Scegli quante finestre affiancare (fino a 4×4)")
         tb.addWidget(self.layout_button)
         for r, c in [(1, 1), (1, 2), (2, 2)]:  # scorciatoie rapide
-            a = QAction(f"{r}×{c}", self)
+            a = QAction(icon(f"layout_{r}x{c}"), f"{r}×{c}", self)
+            a.setToolTip(f"Layout {r}×{c}")
             a.triggered.connect(lambda _=False, r=r, c=c: self.set_layout(r, c))
             tb.addAction(a)
+            tb.widgetForAction(a).setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         tb.addSeparator()
 
         tb.addWidget(QLabel(" Mouse: "))
@@ -362,34 +372,42 @@ class MainWindow(QMainWindow):
         for mode, label, key in [("window", "Finestra W/L", "W"), ("pan", "Sposta", "P"),
                                  ("zoom", "Zoom", "Z"), ("scroll", "Scorri", "X"),
                                  ("rotate", "Ruota", "T"), ("locate", "Localizza", "L")]:
-            a = QAction(label, self, checkable=True, shortcut=key)
+            a = QAction(icon(mode), label, self, checkable=True, shortcut=key)
+            if mode == "window":
+                a.setIconText("W/L")
             a.setChecked(mode == "window")
             a.triggered.connect(lambda _=False, m=mode: self.set_mouse_mode(m))
             mgroup.addAction(a)
             tb.addAction(a)
             view_menu.addAction(a)
+        a_zoom = QAction(icon("zoom_value"), "Scrivi lo zoom…", self, shortcut="Shift+Z")
+        a_zoom.setToolTip("Scrivi il valore dello zoom (anche: clic su \"Zoom\" in basso a destra)")
+        a_zoom.triggered.connect(self._edit_zoom)
+        view_menu.addAction(a_zoom)
         tb.addSeparator()
 
-        self.a_sync = QAction("Sincronizza scorrimento", self, checkable=True, checked=True,
+        self.a_sync = QAction(icon("sync"), "Sincronizza scorrimento", self, checkable=True, checked=True,
                               shortcut="S")
+        self.a_sync.setIconText("Sincronizza")
         self.a_sync.toggled.connect(self._toggle_sync)
         tb.addAction(self.a_sync)
         view_menu.addSeparator()
         view_menu.addAction(self.a_sync)
-        a_ref = QAction("Linee di riferimento", self, checkable=True, checked=True,
+        a_ref = QAction(icon("ref_lines"), "Linee di riferimento", self, checkable=True, checked=True,
                         shortcut="Ctrl+R")
+        a_ref.setIconText("Linee rif.")
         a_ref.toggled.connect(self._toggle_ref_lines)
         a_ref_all = QAction("Linee di riferimento da tutte le finestre", self, checkable=True,
                             checked=True)
         a_ref_all.toggled.connect(self._toggle_ref_all)
-        a_clear_cursor = QAction("Nascondi localizzatore", self, shortcut="Esc")
+        a_clear_cursor = QAction(icon("locate"), "Nascondi localizzatore", self, shortcut="Esc")
         a_clear_cursor.triggered.connect(self.clear_cursor)
         view_menu.addAction(a_ref)
         view_menu.addAction(a_ref_all)
         view_menu.addAction(a_clear_cursor)
         tb.addAction(a_ref)
         tb.addSeparator()
-        a_mpr = QAction("MPR", self, shortcut="M")
+        a_mpr = QAction(icon("mpr"), "MPR", self, shortcut="M")
         a_mpr.setToolTip("Apre la ricostruzione multiplanare della serie nella finestra attiva (M)")
         a_mpr.triggered.connect(lambda: self.active and self.active.series
                                 and self.open_mpr(self.active.series))
@@ -398,11 +416,11 @@ class MainWindow(QMainWindow):
         view_menu.addAction(a_mpr)
         tb.addSeparator()
 
-        a_reset = QAction("Ripristina", self, shortcut="R")
+        a_reset = QAction(icon("reset"), "Ripristina", self, shortcut="R")
         a_reset.triggered.connect(self._reset_current)
-        a_inv = QAction("Inverti", self, shortcut="I")
+        a_inv = QAction(icon("invert"), "Inverti", self, shortcut="I")
         a_inv.triggered.connect(self._invert_active)
-        a_ovl = QAction("Mostra informazioni", self, checkable=True, checked=True, shortcut="O")
+        a_ovl = QAction(icon("info"), "Mostra informazioni", self, checkable=True, checked=True, shortcut="O")
         a_ovl.toggled.connect(self._toggle_overlay)
         for a in (a_reset, a_inv):
             tb.addAction(a)
@@ -448,13 +466,15 @@ class MainWindow(QMainWindow):
         orient_menu.addAction("Rotazione libera col mouse: strumento \"Ruota\" (T)").setEnabled(False)
         tb_orient = QToolButton()
         tb_orient.setText("Orientamento")
+        tb_orient.setIcon(icon("orientation"))
+        tb_orient.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb_orient.setMenu(orient_menu)
         tb_orient.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         tb.addWidget(tb_orient)
         view_menu.addAction(self.series_dock.toggleViewAction())
 
         wl_menu = self.menuBar().addMenu("&Finestra")
-        a_wl = QAction("Scrivi i valori della finestra…", self, shortcut="Shift+W")
+        a_wl = QAction(icon("window"), "Scrivi i valori della finestra…", self, shortcut="Shift+W")
         a_wl.triggered.connect(self._edit_window_values)
         wl_menu.addAction(a_wl)
         wl_menu.addSeparator()
@@ -469,9 +489,10 @@ class MainWindow(QMainWindow):
         self.proc_menu = self.menuBar().addMenu("&Elaborazione")
         a_panel = self.processing_dock.toggleViewAction()
         a_panel.setText("Pannello elaborazioni")
+        a_panel.setIcon(icon("panel"))
         self.proc_menu.addAction(a_panel)
         view_menu.addAction(a_panel)
-        self.a_original = QAction("Mostra originale (finestra attiva)", self, shortcut="E")
+        self.a_original = QAction(icon("original"), "Mostra originale (finestra attiva)", self, shortcut="E")
         self.a_original.setToolTip("Alterna immagine elaborata e originale (E)")
         self.a_original.triggered.connect(self._toggle_original)
         self.proc_menu.addAction(self.a_original)
@@ -484,7 +505,7 @@ class MainWindow(QMainWindow):
                                  lambda: [v.set_processing(()) for v in self.viewports])
 
         help_menu = self.menuBar().addMenu("&Aiuto")
-        help_menu.addAction("Comandi", self._show_help)
+        help_menu.addAction(icon("keys"), "Comandi", self._show_help)
 
     def _toggle_original(self):
         vp = self.active
@@ -518,7 +539,8 @@ class MainWindow(QMainWindow):
             "Ctrl + rotella: zoom\n"
             "Tasto sinistro: strumento selezionato (W/L, Sposta, Zoom, Scorri)\n"
             "Clic destro: menu (finestra, MPR, salva, esporta…)\n"
-            "Zoom: Ctrl + rotella, pinch sul trackpad o strumento Zoom (Z)\n"
+            "Zoom: Ctrl + rotella, pinch sul trackpad o strumento Zoom (Z) —\n"
+            "    clic sul valore dello zoom (o Maiusc+Z) per scriverlo\n"
             "Tasto centrale: sposta\n"
             "Doppio clic: ingrandisce/riduce la finestra\n"
             "↑ ↓ / PagSu PagGiù / Home Fine: scorre le immagini\n"
@@ -699,6 +721,14 @@ class MainWindow(QMainWindow):
             m.edit_window_values()
         elif self.active is not None and self.active.series is not None:
             self.active.edit_window_values()
+
+    def _edit_zoom(self):
+        m = self.current_mpr()
+        if m is not None:
+            if m.active is not None:
+                m.active.edit_zoom()
+        elif self.active is not None and self.active.series is not None:
+            self.active.edit_zoom()
 
     def _invert_active(self):
         m = self.current_mpr()

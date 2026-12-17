@@ -164,6 +164,7 @@ class MPRView(QWidget):
         self._drag = None
         self._value: Optional[str] = None
         self._wl_rect = QRectF()
+        self._zoom_rect = QRectF()
 
     # ------------------------------------------------------------- geometry
     @property
@@ -200,6 +201,19 @@ class MPRView(QWidget):
         ext = max(np.ptp(corners @ u), np.ptp(corners @ v))
         self.zoom = float(np.clip(0.95 * self.ctrl.n * self.ctrl.pixel / max(ext, 1e-3), 0.2, 40))
         self.pan = QPointF(0, 0)
+
+    def edit_zoom(self, at=None):
+        from PySide6.QtCore import QPoint
+
+        from .widgets import ask_zoom
+
+        res = ask_zoom(self, self.zoom, 0.2, 40.0,
+                       at - QPoint(260, 150) if at is not None else None)
+        if res == "fit":
+            self.fit()
+        elif res is not None:
+            self.zoom = float(res)
+        self.update()
 
     def mm_per_screen_px(self) -> float:
         return self.ctrl.n * self.ctrl.pixel / self._rect().width()
@@ -360,6 +374,7 @@ class MPRView(QWidget):
         p.setPen(COLORS[self.k])
         p.drawText(r, A.AlignTop | A.AlignLeft, self.st.plane_name(self.k))
         self._wl_rect = QRectF()
+        self._zoom_rect = QRectF()
         if not c.show_overlay:
             return
         p.setFont(overlay_font())
@@ -372,9 +387,12 @@ class MPRView(QWidget):
         if self._value:
             bl.append(self._value)
         draw_block(p, r, A.AlignBottom | A.AlignLeft, bl)
-        self._wl_rect = draw_block(p, r, A.AlignBottom | A.AlignRight,
-                                   [f"W: {c.wl_width:.0f}  L: {c.wl_center:.0f}",
-                                    f"Zoom: {self.zoom:.2f}x"]).adjusted(-4, -2, 4, 2)
+        rects: list = []
+        draw_block(p, r, A.AlignBottom | A.AlignRight,
+                   [f"W: {c.wl_width:.0f}  L: {c.wl_center:.0f}", f"Zoom: {self.zoom:.2f}x"],
+                   rects)
+        self._wl_rect = rects[0].adjusted(-4, -2, 4, 0)
+        self._zoom_rect = rects[1].adjusted(-4, 0, 4, 2)
         u, v = self.st.axes[self.k]
         draw_letters(p, self.width(), self.height(), u, v, 0)
 
@@ -408,6 +426,10 @@ class MPRView(QWidget):
             self._drag = None
             self.ctrl.edit_window_values(e.globalPosition().toPoint())
             return
+        if e.button() == Qt.MouseButton.LeftButton and self._zoom_rect.contains(pos):
+            self._drag = None
+            self.edit_zoom(e.globalPosition().toPoint())
+            return
         hit, j = self._hit(pos) if e.button() == Qt.MouseButton.LeftButton else ("none", None)
         mode = hit if hit != "none" else {
             Qt.MouseButton.MiddleButton: "pan"
@@ -430,6 +452,10 @@ class MPRView(QWidget):
             if self._wl_rect.contains(pos):
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
                 self.setToolTip("Clic per scrivere i valori della finestra")
+                return
+            if self._zoom_rect.contains(pos):
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.setToolTip("Clic per scrivere lo zoom")
                 return
             self.setToolTip("")
             hit, _ = self._hit(pos)
@@ -535,6 +561,7 @@ class MPRView(QWidget):
         omenu = menu.addMenu("Orientamento della vista")
         add_orientation_actions(omenu, _ViewOrientation(self))
         menu.addAction("Adatta alla finestra", lambda: (self.fit(), self.update()))
+        menu.addAction("Scrivi lo zoom…", lambda: self.edit_zoom())
         menu.addAction("Piani standard", c.reset)
         menu.exec(e.globalPos())
 

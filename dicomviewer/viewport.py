@@ -14,6 +14,8 @@ from .series import Series
 
 SERIES_MIME = "application/x-dicomviewer-series"
 
+ZOOM_MIN, ZOOM_MAX = 0.1, 40.0  # zoom rispetto all'immagine adattata alla finestra
+
 # Preset di finestra (centro, ampiezza) per TC
 WINDOW_PRESETS = {
     "Polmone": (-600, 1500),
@@ -56,14 +58,24 @@ def draw_letters(p: QPainter, w: int, h: int, right: np.ndarray, down: np.ndarra
                _orientation_letter(down))
 
 
-def draw_block(p: QPainter, rect, align, lines: list[str]) -> QRectF:
-    """Disegna un blocco di righe e restituisce il rettangolo della prima riga."""
-    text = "\n".join(x for x in lines if x)
+def draw_block(p: QPainter, rect, align, lines: list[str], line_rects=None) -> QRectF:
+    """Disegna un blocco di righe e restituisce il rettangolo della prima riga.
+
+    Se `line_rects` è una lista, vi aggiunge il rettangolo di ogni riga (per i clic)."""
+    shown = [x for x in lines if x]
+    text = "\n".join(shown)
     if not text:
         return QRectF()
     br = QRectF(p.boundingRect(QRectF(rect), align, text))
     p.drawText(QRectF(rect), align, text)
-    return QRectF(br.left(), br.top(), br.width(), p.fontMetrics().height())
+    fm = p.fontMetrics()
+    if line_rects is not None:
+        step = br.height() / len(shown)
+        for i, line in enumerate(shown):
+            w = fm.horizontalAdvance(line)
+            x = br.right() - w if align & Qt.AlignmentFlag.AlignRight else br.left()
+            line_rects.append(QRectF(x, br.top() + i * step, w, step))
+    return QRectF(br.left(), br.top(), br.width(), fm.height())
 
 
 def _orientation_letter(v: np.ndarray) -> str:
@@ -150,6 +162,7 @@ class Viewport(QWidget):
         self._qimage_buf = None
         self._pixel_value: Optional[str] = None
         self._wl_rect = QRectF()
+        self._zoom_rect = QRectF()
         # Linee di riferimento: lista di ((x0, y0), (x1, y1), QColor, etichetta) in pixel immagine
         self.ref_lines: list = []
         self.show_ref_lines = True
@@ -200,6 +213,23 @@ class Viewport(QWidget):
 
     def set_window(self, center: float, width: float) -> None:
         self.center, self.width_ = center, max(1.0, width)
+        self.update()
+
+    def edit_zoom(self, at=None) -> None:
+        from .widgets import ask_zoom
+
+        if at is not None:
+            at = at - QPoint(260, 150)
+        res = ask_zoom(self, self.zoom, ZOOM_MIN, ZOOM_MAX, at)
+        if res == "fit":
+            self.zoom, self.pan = 1.0, QPointF(0, 0)
+            self.update()
+        elif res is not None:
+            self.set_zoom(res)
+
+    def set_zoom(self, zoom: float) -> None:
+        """Zoom rispetto all'immagine adattata alla finestra (1 = adattata)."""
+        self.zoom = float(np.clip(zoom, ZOOM_MIN, ZOOM_MAX))
         self.update()
 
     # ---------------------------------------------------------- orientamento
@@ -503,7 +533,11 @@ class Viewport(QWidget):
         draw_block(p, r, A.AlignTop | A.AlignRight, tr)
         draw_block(p, r, A.AlignBottom | A.AlignLeft, bl)
         # il valore della finestra è cliccabile: si può scrivere il valore desiderato
-        self._wl_rect = draw_block(p, r, A.AlignBottom | A.AlignRight, br).adjusted(-4, -2, 4, 2)
+        rects: list = []
+        draw_block(p, r, A.AlignBottom | A.AlignRight, br, rects)
+        self._wl_rect = rects[0].adjusted(-4, -2, 4, 0)
+        # anche lo zoom è cliccabile
+        self._zoom_rect = rects[1].adjusted(-4, 0, 4, 2)
 
         ori = s.orientation
         if ori is not None:
@@ -545,6 +579,11 @@ class Viewport(QWidget):
             self._drag_start = None
             self.edit_window_values(e.globalPosition().toPoint())
             return
+        if (e.button() == Qt.MouseButton.LeftButton and self.show_overlay and self.series
+                is not None and self._zoom_rect.contains(e.position())):
+            self._drag_start = None
+            self.edit_zoom(e.globalPosition().toPoint())
+            return
         if e.button() == Qt.MouseButton.LeftButton and (
                 self.mouse_mode == "locate" or e.modifiers() & Qt.KeyboardModifier.ShiftModifier):
             self._drag_button = "locate"
@@ -553,10 +592,12 @@ class Viewport(QWidget):
     def mouseMoveEvent(self, e):
         self._update_pixel_value(e.position())
         if self._drag_start is None:
-            over = self.show_overlay and self._wl_rect.contains(e.position())
-            self.setCursor(Qt.CursorShape.PointingHandCursor if over
+            over_wl = self.show_overlay and self._wl_rect.contains(e.position())
+            over_zoom = self.show_overlay and self._zoom_rect.contains(e.position())
+            self.setCursor(Qt.CursorShape.PointingHandCursor if over_wl or over_zoom
                            else Qt.CursorShape.ArrowCursor)
-            self.setToolTip("Clic per scrivere i valori della finestra" if over else "")
+            self.setToolTip("Clic per scrivere i valori della finestra" if over_wl
+                            else "Clic per scrivere lo zoom" if over_zoom else "")
             return
         d = e.position() - self._drag_start
         c0, w0, z0, pan0, idx0 = self._drag_state
@@ -571,7 +612,7 @@ class Viewport(QWidget):
             scale = max(w0, 1.0) / 300.0
             self.set_window(c0 - d.y() * scale, w0 + d.x() * scale)
         elif mode == "zoom":
-            self.zoom = float(np.clip(z0 * (1.01 ** (-d.y())), 0.1, 40))
+            self.zoom = float(np.clip(z0 * (1.01 ** (-d.y())), ZOOM_MIN, ZOOM_MAX))
             self.update()
         elif mode == "pan":
             self.pan = pan0 + d
@@ -597,7 +638,7 @@ class Viewport(QWidget):
         if steps == 0:
             return
         if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.zoom = float(np.clip(self.zoom * (1.15 ** steps), 0.1, 40))
+            self.zoom = float(np.clip(self.zoom * (1.15 ** steps), ZOOM_MIN, ZOOM_MAX))
             self.update()
             return
         step = -1 if steps > 0 else 1
@@ -608,7 +649,7 @@ class Viewport(QWidget):
         # pinch sul trackpad (macOS) → zoom
         if e.type() == QEvent.Type.NativeGesture and \
                 e.gestureType() == Qt.NativeGestureType.ZoomNativeGesture:
-            self.zoom = float(np.clip(self.zoom * (1 + e.value()), 0.1, 40))
+            self.zoom = float(np.clip(self.zoom * (1 + e.value()), ZOOM_MIN, ZOOM_MAX))
             self.update()
             return True
         return super().event(e)
@@ -652,6 +693,7 @@ class Viewport(QWidget):
         add_orientation_actions(omenu, self)
         wmenu = menu.addMenu("Finestra")
         wmenu.addAction("Scrivi i valori…", lambda: self.edit_window_values())
+        menu.addAction("Scrivi lo zoom…", lambda: self.edit_zoom())
         wmenu.addAction("Predefinita", lambda: self.set_window(*self.series.default_window())
                         if self.series else None)
         for name, (c, w) in WINDOW_PRESETS.items():

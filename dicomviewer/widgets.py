@@ -1,10 +1,10 @@
-"""Piccoli widget riutilizzabili: selettore di layout, finestra W/L."""
+"""Piccoli widget riutilizzabili: selettore di layout, finestra W/L, zoom."""
 from __future__ import annotations
 
 from PySide6.QtCore import QPoint, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QLabel, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QPushButton, QVBoxLayout, QWidget)
 
 MAX_ROWS = MAX_COLS = 4
 
@@ -115,3 +115,66 @@ def ask_window(parent, center: float, width: float, unit: str = "", at=None):
         dlg.adjustSize()
         dlg.move(at)
     return dlg.values() if dlg.exec() else None
+
+
+class ZoomDialog(QDialog):
+    """Inserimento manuale dello zoom (come per i valori della finestra)."""
+
+    PRESETS = (0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
+
+    def __init__(self, zoom: float, lo: float = 0.1, hi: float = 40.0, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Zoom")
+        self.fit = False
+        form = QFormLayout()
+        self.zoom = QDoubleSpinBox()
+        self.zoom.setRange(lo, hi)
+        self.zoom.setDecimals(2)
+        self.zoom.setSingleStep(0.25)
+        self.zoom.setSuffix(" x")
+        self.zoom.setValue(zoom)
+        form.addRow("Zoom:", self.zoom)
+        quick = QHBoxLayout()
+        quick.setSpacing(4)
+        for z in self.PRESETS:
+            if not lo <= z <= hi:
+                continue
+            b = QPushButton(f"{z:g}x")
+            b.setAutoDefault(False)
+            b.setMinimumWidth(40)
+            b.clicked.connect(lambda _=False, z=z: (self.zoom.setValue(z), self.accept()))
+            quick.addWidget(b)
+        b_fit = QPushButton("Adatta")
+        b_fit.setToolTip("Adatta l'immagine alla finestra e la centra")
+        b_fit.setAutoDefault(False)
+        b_fit.clicked.connect(self._fit)
+        quick.addWidget(b_fit)
+        hint = QLabel("1x = immagine adattata alla finestra")
+        hint.setStyleSheet("color:#999;")
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok
+                              | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay = QVBoxLayout(self)
+        lay.addLayout(form)
+        lay.addLayout(quick)
+        lay.addWidget(hint)
+        lay.addWidget(bb)
+        self.zoom.setFocus()
+        self.zoom.selectAll()
+
+    def _fit(self):
+        self.fit = True
+        self.accept()
+
+    def value(self):
+        return "fit" if self.fit else self.zoom.value()
+
+
+def ask_zoom(parent, zoom: float, lo: float = 0.1, hi: float = 40.0, at=None):
+    """Mostra il dialogo; restituisce lo zoom scelto, "fit" (adatta) oppure None."""
+    dlg = ZoomDialog(zoom, lo, hi, parent)
+    if at is not None:
+        dlg.adjustSize()
+        dlg.move(at)
+    return dlg.value() if dlg.exec() else None
