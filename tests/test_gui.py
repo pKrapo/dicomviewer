@@ -7,7 +7,7 @@ import pytest
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtCore import QPoint, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QMessageBox  # noqa: E402
 
@@ -148,6 +148,59 @@ def test_click_on_window_values(win, monkeypatch):
     assert (vp.center, vp.width_) == (-600.0, 1500.0)
 
 
+def test_click_on_zoom_value(win, monkeypatch):
+    import dicomviewer.widgets as widgets
+
+    vp = win.viewports[0]
+    vp.set_series([s for s in win.series_by_key.values() if s.description == "Torace 5mm"][0])
+    vp.grab()
+    assert not vp._zoom_rect.isEmpty() and not vp._zoom_rect.intersects(vp._wl_rect)
+    monkeypatch.setattr(widgets, "ask_zoom", lambda *a, **k: 2.5)
+    QTest.mouseClick(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                     vp._zoom_rect.center().toPoint())
+    assert vp.zoom == 2.5 and vp.center != -600.0
+    # "Adatta" riporta a 1x e centra
+    vp.pan.setX(30)
+    monkeypatch.setattr(widgets, "ask_zoom", lambda *a, **k: "fit")
+    win._edit_zoom()
+    assert vp.zoom == 1.0 and vp.pan.x() == 0
+    vp.set_zoom(1000)
+    assert vp.zoom == 40.0
+
+
+def test_zoom_dialog(qapp):
+    from dicomviewer.widgets import ZoomDialog
+
+    d = ZoomDialog(1.75)
+    assert d.value() == 1.75
+    d.zoom.setValue(3)
+    assert d.value() == 3.0
+    d._fit()
+    assert d.value() == "fit"
+
+
+def test_toolbar_icons(win):
+    from PySide6.QtWidgets import QToolBar
+
+    from dicomviewer import icons
+
+    for name in icons.icon_names():
+        img = icons.pixmap(name, 32).toImage()
+        assert any(img.pixelColor(x, y).alpha() for x in range(32) for y in range(32)), name
+    tb = win.findChild(QToolBar, "main_toolbar")
+    acts = [a for a in tb.actions() if a.text() and not a.isSeparator()]
+    assert acts and all(not a.icon().isNull() for a in acts)
+
+
+def test_splash(qapp):
+    from dicomviewer.__main__ import _Splash
+
+    sp = _Splash(qapp)
+    sp.step(0.5, "prova")
+    assert not sp.splash.pixmap().isNull()
+    sp.splash.close()
+
+
 def test_overlay_size_and_hide(win):
     from dicomviewer.viewport import OVERLAY_STYLE
 
@@ -182,3 +235,42 @@ def test_series_dialog_fov(win):
     assert m.preview.width == p.width  # l'anteprima mostra il nuovo FOV
     assert p.width < auto.width
     dlg.reject()
+
+
+def test_double_click_maximizes_and_restores(win):
+    win.set_layout(2, 2)
+    vp = win.viewports[1]
+    w0 = vp.width()
+    QTest.mouseDClick(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                      vp.rect().center())
+    QTest.qWait(50)
+    assert win.maximized is vp and vp.width() > 1.6 * w0
+    assert not win.viewports[0].isVisible()
+    QTest.mouseDClick(vp, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                      vp.rect().center())
+    QTest.qWait(50)
+    assert win.maximized is None and (win.rows, win.cols) == (2, 2)
+    assert all(v.isVisible() for v in win.viewports[:4]) and abs(vp.width() - w0) <= 2
+
+
+def test_mpr_curve_tool(win):
+    s = [s for s in win.series_by_key.values() if s.description == "Torace 1.25mm"][0]
+    win.open_mpr(s)
+    wait_for(lambda: win.current_mpr() is not None)
+    m = win.current_mpr()
+    v = m.views[0]
+    m.a_curve.setChecked(True)
+    for dx, dy in ((-60, 20), (0, -30), (60, 20)):
+        QTest.mouseClick(v, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         v.rect().center() + QPoint(dx, dy))
+    assert len(m.curve_pts) == 3 and m.curve_k == 0
+    QTest.keyClick(v, Qt.Key.Key_Return)
+    assert len(m.curve_windows) == 1
+    cw = m.curve_windows[0]
+    assert cw.view.img is not None and cw.view.img.shape[1] > 10
+    m.set_window(100, 500)
+    assert (cw.view.center, cw.view.width_) == (100, 500)
+    assert m._maximized is None  # in modalità curva il doppio clic non ingrandisce
+    cw.close()
+    m.a_curve.setChecked(False)
+    assert not m.curve_pts

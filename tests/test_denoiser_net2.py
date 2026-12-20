@@ -117,10 +117,24 @@ def test_adaptive_full_on_flat_and_gentle_on_edges():
     assert np.bincount(lab.ravel())[1:].max(initial=0) < 9
 
 
-def test_adaptive_step_registered_mr_only():
+def test_adaptive_step_registered_mr_and_ct():
     from dicomviewer.processing.pipeline import get_step
     s = get_step("rete_v2_dettaglio")
-    assert s.modalities == ("MR",) and s.strength.default == 0.9
+    assert set(s.modalities) == {"MR", "CT"} and s.strength.default == 0.9
+
+
+def test_adaptive_ct_keeps_edges():
+    """TC "preserva il dettaglio": zone piatte pulite come la forza piena, bordi più vicini all'originale."""
+    yy, xx = np.mgrid[:160, :160]
+    clean = np.where(xx < 80, 40.0, 300.0).astype(np.float32)      # tessuto molle | osso
+    noisy = (clean + RNG.normal(0, 30, clean.shape)).astype(np.float32)
+    x3 = np.stack([noisy] * 3)
+    full, _ = N.net2_denoise(x3, "CT", 1, 1.0)
+    ad, _ = N.net2_denoise(x3, "CT", 1, 1.0, adaptive=True)
+    flat = (slice(20, 140), slice(10, 60))
+    assert ad[flat].std() < 1.15 * full[flat].std() and ad[flat].std() < 0.8 * noisy[flat].std()
+    edge = (slice(20, 140), slice(77, 83))
+    assert np.abs(ad[edge] - noisy[edge]).mean() < np.abs(full[edge] - noisy[edge]).mean()
 
 
 @pytest.mark.parametrize("adaptive", [False, True])

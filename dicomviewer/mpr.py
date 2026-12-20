@@ -164,6 +164,7 @@ class MPRView(QWidget):
         self._drag = None
         self._value: Optional[str] = None
         self._wl_rect = QRectF()
+        self._zoom_rect = QRectF()
 
     # ------------------------------------------------------------- geometry
     @property
@@ -200,6 +201,19 @@ class MPRView(QWidget):
         ext = max(np.ptp(corners @ u), np.ptp(corners @ v))
         self.zoom = float(np.clip(0.95 * self.ctrl.n * self.ctrl.pixel / max(ext, 1e-3), 0.2, 40))
         self.pan = QPointF(0, 0)
+
+    def edit_zoom(self, at=None):
+        from PySide6.QtCore import QPoint
+
+        from .widgets import ask_zoom
+
+        res = ask_zoom(self, self.zoom, 0.2, 40.0,
+                       at - QPoint(260, 150) if at is not None else None)
+        if res == "fit":
+            self.fit()
+        elif res is not None:
+            self.zoom = float(res)
+        self.update()
 
     def mm_per_screen_px(self) -> float:
         return self.ctrl.n * self.ctrl.pixel / self._rect().width()
@@ -255,6 +269,8 @@ class MPRView(QWidget):
             self._draw_preview(p)
         if self.ctrl.show_lines:
             self._draw_crosshair(p)
+        if self.ctrl.curve_k == self.k and self.ctrl.curve_pts:
+            self._draw_curve(p)
         self._draw_overlay(p)
         pen = QPen(COLORS[self.k], 3 if self.active else 1)
         p.setPen(pen)
@@ -327,6 +343,26 @@ class MPRView(QWidget):
         p.drawText(last[0] + QPointF(4, -4), str(valid[-1] + 1))
         p.restore()
 
+    def _draw_curve(self, p: QPainter):
+        """Curva dell'MPR curva tracciata su questa vista."""
+        from .curved import spline
+
+        pts = self.ctrl.curve_pts
+        p.save()
+        color = QColor(255, 196, 0)
+        if len(pts) >= 2:
+            try:
+                dense, _ = spline(np.array(pts), max(self.mm_per_screen_px() * 3, 0.2))
+                p.setPen(QPen(color, 2))
+                p.drawPolyline(QPolygonF([self.to_screen(q) for q in dense]))
+            except ValueError:
+                pass
+        p.setPen(QPen(QColor(40, 40, 40), 1.5))
+        p.setBrush(color)
+        for q in pts:
+            p.drawEllipse(self.to_screen(q), 4, 4)
+        p.restore()
+
     def _draw_crosshair(self, p: QPainter):
         c = self.to_screen(self.st.center)
         gap, R = 14.0, self._handle_radius()
@@ -360,6 +396,7 @@ class MPRView(QWidget):
         p.setPen(COLORS[self.k])
         p.drawText(r, A.AlignTop | A.AlignLeft, self.st.plane_name(self.k))
         self._wl_rect = QRectF()
+        self._zoom_rect = QRectF()
         if not c.show_overlay:
             return
         p.setFont(overlay_font())
@@ -372,9 +409,12 @@ class MPRView(QWidget):
         if self._value:
             bl.append(self._value)
         draw_block(p, r, A.AlignBottom | A.AlignLeft, bl)
-        self._wl_rect = draw_block(p, r, A.AlignBottom | A.AlignRight,
-                                   [f"W: {c.wl_width:.0f}  L: {c.wl_center:.0f}",
-                                    f"Zoom: {self.zoom:.2f}x"]).adjusted(-4, -2, 4, 2)
+        rects: list = []
+        draw_block(p, r, A.AlignBottom | A.AlignRight,
+                   [f"W: {c.wl_width:.0f}  L: {c.wl_center:.0f}", f"Zoom: {self.zoom:.2f}x"],
+                   rects)
+        self._wl_rect = rects[0].adjusted(-4, -2, 4, 0)
+        self._zoom_rect = rects[1].adjusted(-4, 0, 4, 2)
         u, v = self.st.axes[self.k]
         draw_letters(p, self.width(), self.height(), u, v, 0)
 
@@ -408,6 +448,14 @@ class MPRView(QWidget):
             self._drag = None
             self.ctrl.edit_window_values(e.globalPosition().toPoint())
             return
+        if e.button() == Qt.MouseButton.LeftButton and self._zoom_rect.contains(pos):
+            self._drag = None
+            self.edit_zoom(e.globalPosition().toPoint())
+            return
+        if e.button() == Qt.MouseButton.LeftButton and self.ctrl.curve_mode:
+            self._drag = None
+            self.ctrl.add_curve_point(self.k, self.to_patient(pos))
+            return
         hit, j = self._hit(pos) if e.button() == Qt.MouseButton.LeftButton else ("none", None)
         mode = hit if hit != "none" else {
             Qt.MouseButton.MiddleButton: "pan"
@@ -431,9 +479,16 @@ class MPRView(QWidget):
                 self.setCursor(Qt.CursorShape.PointingHandCursor)
                 self.setToolTip("Clic per scrivere i valori della finestra")
                 return
+            if self._zoom_rect.contains(pos):
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.setToolTip("Clic per scrivere lo zoom")
+                return
             self.setToolTip("")
             hit, _ = self._hit(pos)
-            self.setCursor({"center": Qt.CursorShape.SizeAllCursor,
+            if self.ctrl.curve_mode:
+                hit = "curve"
+            self.setCursor({"curve": Qt.CursorShape.CrossCursor,
+                            "center": Qt.CursorShape.SizeAllCursor,
                             "rotate": Qt.CursorShape.CrossCursor,
                             "translate": Qt.CursorShape.PointingHandCursor}.get(
                 hit, Qt.CursorShape.ArrowCursor))
@@ -487,6 +542,9 @@ class MPRView(QWidget):
             self.ctrl.update_views()
 
     def mouseDoubleClickEvent(self, e):
+        if self.ctrl.curve_mode:
+            self.ctrl.finish_curve()
+            return
         if self._hit(e.position())[0] == "none":
             self.maximizeRequested.emit(self)
 
@@ -535,6 +593,7 @@ class MPRView(QWidget):
         omenu = menu.addMenu("Orientamento della vista")
         add_orientation_actions(omenu, _ViewOrientation(self))
         menu.addAction("Adatta alla finestra", lambda: (self.fit(), self.update()))
+        menu.addAction("Scrivi lo zoom…", lambda: self.edit_zoom())
         menu.addAction("Piani standard", c.reset)
         menu.exec(e.globalPos())
 
@@ -555,7 +614,13 @@ class MPRView(QWidget):
         step = self.ctrl.volume.min_spacing
         moves = {K.Key_Up: -step, K.Key_Down: step, K.Key_Left: -step, K.Key_Right: step,
                  K.Key_PageUp: -10 * step, K.Key_PageDown: 10 * step}
-        if e.key() in moves:
+        if self.ctrl.curve_mode and e.key() in (K.Key_Return, K.Key_Enter):
+            self.ctrl.finish_curve()
+        elif self.ctrl.curve_mode and e.key() == K.Key_Backspace:
+            self.ctrl.undo_curve_point()
+        elif self.ctrl.curve_mode and e.key() == K.Key_Escape:
+            self.ctrl.cancel_curve()
+        elif e.key() in moves:
             self.move_along_normal(moves[e.key()])
         else:
             super().keyPressEvent(e)
@@ -594,6 +659,12 @@ class MPRWidget(QWidget):
         self.preview = None  # MPRSeriesPlan mostrato come anteprima
         self.show_overlay = True
         self.mouse_mode = "window"
+        # MPR curva: punti (coordinate paziente) tracciati sulla vista `curve_k`
+        self.curve_mode = False
+        self.curve_k: Optional[int] = None
+        self.curve_pts: list = []
+        self.curve_done = False
+        self.curve_windows: list = []
         s = volume.series
         self.wl_center, self.wl_width = s.default_window()
         # risoluzione delle immagini ricostruite
@@ -607,6 +678,18 @@ class MPRWidget(QWidget):
         a_create = tb.addAction("Crea serie…", self.createSeriesRequested.emit)
         a_create.setToolTip("Genera una nuova serie dal piano della vista attiva "
                             "e la salva in DICOM o in altri formati")
+        tb.addSeparator()
+        from .icons import icon
+
+        self.a_curve = QAction(icon("curve"), "MPR curva", self, checkable=True)
+        self.a_curve.setToolTip(
+            "Ricostruzione lungo una curva: clicca una serie di punti su una vista\n"
+            "(es. l'arcata dentaria su un'assiale), doppio clic o Invio per finire.\n"
+            "Backspace toglie l'ultimo punto, Esc annulla.")
+        self.a_curve.toggled.connect(self._set_curve_mode)
+        tb.addAction(self.a_curve)
+        tb.widgetForAction(self.a_curve).setToolButtonStyle(
+            Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb.addSeparator()
         tb.addWidget(QLabel(" Spessore slab: "))
         self.slab_spin = QDoubleSpinBox()
@@ -655,6 +738,7 @@ class MPRWidget(QWidget):
         self.set_active(self.views[0])
 
     def set_layout(self, i: int):
+        self._layout_i = i
         g = self._grid
         for v in self.views:
             g.removeWidget(v)
@@ -694,13 +778,21 @@ class MPRWidget(QWidget):
 
     def _toggle_max(self, vw):
         if self._maximized is None:
+            # la vista occupa tutto lo spazio (nascondere le altre non basta: la griglia
+            # tiene le proporzioni delle colonne)
+            g = self._grid
             for v in self.views:
+                g.removeWidget(v)
                 v.setVisible(v is vw)
+            for r in range(3):
+                g.setRowStretch(r, 0)
+                g.setColumnStretch(r, 0)
+            g.addWidget(vw, 0, 0)
+            g.setRowStretch(0, 1)
+            g.setColumnStretch(0, 1)
             self._maximized = vw
         else:
-            for v in self.views:
-                v.show()
-            self._maximized = None
+            self.set_layout(self._layout_i)  # torna al layout scelto
 
     def update_views(self):
         for v in self.views:
@@ -743,6 +835,8 @@ class MPRWidget(QWidget):
     def set_window(self, c: float, w: float):
         self.wl_center, self.wl_width = c, max(1.0, w)
         self.update_views()
+        for cw in self.curve_windows:
+            cw.sync_window()
 
     def edit_window_values(self, at=None):
         from PySide6.QtCore import QPoint
@@ -761,6 +855,48 @@ class MPRWidget(QWidget):
     def toggle_invert(self):
         self.invert = not self.invert
         self.update_views()
+        for cw in self.curve_windows:
+            cw.sync_window()
+
+    # ------------------------------------------------------------ MPR curva
+    def _set_curve_mode(self, on: bool):
+        self.curve_mode = on
+        if not on:
+            self.cancel_curve()
+        for v in self.views:
+            v.setCursor(Qt.CursorShape.CrossCursor if on else Qt.CursorShape.ArrowCursor)
+
+    def add_curve_point(self, k: int, p: np.ndarray):
+        if self.curve_k != k or self.curve_done:
+            self.curve_pts, self.curve_k, self.curve_done = [], k, False
+        self.curve_pts.append(np.asarray(p, np.float64))
+        self.update_views()
+
+    def undo_curve_point(self):
+        if self.curve_pts and not self.curve_done:
+            self.curve_pts.pop()
+            self.update_views()
+
+    def cancel_curve(self):
+        self.curve_pts, self.curve_k, self.curve_done = [], None, False
+        self.update_views()
+
+    def finish_curve(self):
+        """Apre la ricostruzione lungo la curva tracciata."""
+        from .curved import CurvedMPRWindow
+
+        if self.curve_k is None or self.curve_done:
+            return None
+        pts = np.array(self.curve_pts)
+        if len(pts) < 2 or np.ptp(pts, axis=0).max() < 1.0:
+            return None
+        k = self.curve_k
+        win = CurvedMPRWindow(self, pts, self.state.normal(k), self.state.plane_name(k))
+        self.curve_windows = [w for w in self.curve_windows if w.isVisible()] + [win]
+        self.curve_done = True
+        win.show()
+        self.update_views()
+        return win
 
     def _set_slab(self, v: float):
         self.slab = float(v)

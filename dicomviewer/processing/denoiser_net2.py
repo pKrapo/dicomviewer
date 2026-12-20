@@ -131,7 +131,8 @@ def net2_denoise(slices: np.ndarray, modality: str, stride=1,
     """slices: (3, H, W) in unità native (HU o intensità RM), slice centrale = quella da filtrare.
 
     stride: passo del pixel shuffle, intero o (verticale, orizzontale).
-    adaptive (solo RM): forza per zona, `strength` nelle zone piatte e un terzo sulle strutture.
+    adaptive: forza per zona, `strength` nelle zone piatte e un terzo sulle strutture
+    (RM: modello "dettaglio"; TC: modello TC, sperimentale).
     Restituisce (immagine filtrata, incertezza) nelle stesse unità.
     """
     if strength is None:
@@ -143,7 +144,11 @@ def net2_denoise(slices: np.ndarray, modality: str, stride=1,
         valid = img > -1500                       # fuori dal cerchio di ricostruzione
         x3 = np.clip(slices, -1024, 3071) / 1000.0
         m, u = _run(sess, x3)
-        m = x3[1] + strength * (m - x3[1])
+        x = x3[1]
+        if adaptive:  # TC "preserva il dettaglio": forza piena solo nelle zone piatte
+            m = x + adaptive_strength(x, m, valid, 1, strength) * (m - x)
+        else:
+            m = x + strength * (m - x)
         return (np.where(valid, m * 1000.0, img).astype(np.float32),
                 np.where(valid, u * 1000.0, 0).astype(np.float32))
     valid = img > img.min()                       # fuori dal campo di vista rettangolare
@@ -235,7 +240,7 @@ def run_step(img, series, stride, strength, keep_overlay=False, adaptive=False):
         return img
     if mod == "MR":
         stride = _mr_strides(series, img.shape, stride)
-    out, unc = net2_denoise(np.stack([img] * 3), mod, stride, strength, adaptive=adaptive and mod == "MR")
+    out, unc = net2_denoise(np.stack([img] * 3), mod, stride, strength, adaptive=adaptive)
     if keep_overlay:
         valid = img > -500 if mod == "CT" else img > img.min()  # TC: solo il corpo
         m = (overlay_from_uncertainty(unc, valid, mod) * 255).astype(np.uint8)
@@ -270,14 +275,17 @@ if any(AVAILABLE.values()):
                        "lì conviene guardare l'immagine originale.",
         run=lambda img, series, stride, strength: run_step(img, series, stride, strength, True),
     ))
-    if AVAILABLE["MR"] and DETAIL_AVAILABLE:
+    # RM: modello v2.6 "dettaglio"; TC (sperimentale): modello TC con la stessa forza per zona
+    _det_mods = tuple(m for m in ("MR", "CT") if AVAILABLE[m] and (m != "MR" or DETAIL_AVAILABLE))
+    if _det_mods:
         register_step(ProcessingStep(
             key="rete_v2_dettaglio", label="Rete neurale v2, preserva il dettaglio", short="Rete v2 dettaglio",
-            category=CAT_NOISE, order=53, group="rumore", modalities=("MR",), experimental=True,
-            strength=Strength(0.3, 1.0, 0.9, 0.1, label="Intensità"),
-            tooltip="Rete v2.6 addestrata a non smussare, con forza diversa per zona decisa analizzando l'immagine:\n"
-                    "piena nelle zone piatte (dove c'è solo rumore), un terzo sui contorni e sulle\n"
-                    "strutture fini, che così non vengono smussate. Intensità = forza nelle zone piatte.",
+            category=CAT_NOISE, order=53, group="rumore", modalities=_det_mods, experimental=True,
+            strength=Strength(0.3, 1.0, 0.9, 0.1, label="Intensità", defaults={"MR": 0.9, "CT": 1.0}),
+            tooltip="Forza diversa per zona decisa analizzando l'immagine: piena nelle zone piatte\n"
+                    "(dove c'è solo rumore), un terzo sui contorni e sulle strutture fini, che così\n"
+                    "non vengono smussate. Intensità = forza nelle zone piatte.\n"
+                    "RM: rete v2.6 addestrata a non smussare. TC: rete v2 TC (prova sperimentale).",
             run=lambda img, series, stride, strength: run_step(img, series, stride, strength, adaptive=True),
         ))
 else:  # pragma: no cover
